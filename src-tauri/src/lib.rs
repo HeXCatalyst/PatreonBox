@@ -393,6 +393,10 @@ pub fn run() {
             commands::download_manager::cancel_all_downloads,
             commands::download_manager::retry_download,
             commands::download_manager::retry_all_failed,
+            // Recorded-failure count, so the Downloads page can offer "retry all
+            // failed" even when the in-memory queue is empty (a failure left by a
+            // previous run has no resident row).
+            commands::download_manager::count_recorded_failures,
             commands::download_manager::clear_completed_downloads,
             commands::thumbnails::ensure_thumbnail,
             commands::thumbnails::backfill_thumbnails,

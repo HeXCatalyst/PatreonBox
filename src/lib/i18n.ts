@@ -207,6 +207,20 @@ export interface Translations {
     /** Queued rows hidden by the render cap: "+N more queued". */
     moreQueued: (n: number) => string;
     queuedDash: string;
+    /** Primary copy per failure kind (see downloadFailure.ts). */
+    errorNetwork: string;
+    errorRegistrationFailed: string;
+    errorRegistrationMissing: string;
+    errorFileMissing: string;
+    /** Shown for registration failures: retry re-registers, it won't re-download. */
+    retryReRegisterHint: string;
+    /** A rejected command (retry/cancel) must be visible, not just console-logged. */
+    actionError: string;
+    dismissError: string;
+    /** A "retry all failed" run that recovered some assets but not all. */
+    retryPartial: (recovered: number, failed: number) => string;
+    /** Failures recorded in the library by a previous run (no row in memory). */
+    recordedFailures: (n: number) => string;
   };
   mediaView: {
     postsTab: string;
@@ -685,6 +699,15 @@ const zh: Translations = {
     etaLeft: (t) => `剩余 ${t}`,
     moreQueued: (n) => `还有 ${n} 个排队中…`,
     queuedDash: '—',
+    errorNetwork: '下载失败',
+    errorRegistrationFailed: '文件已保存，登记失败',
+    errorRegistrationMissing: '文件已保存，但资料记录已不存在',
+    errorFileMissing: '已保存的文件不存在，需要重新下载',
+    retryReRegisterHint: '重试只会重新登记，不会重新下载',
+    actionError: '操作失败',
+    dismissError: '关闭提示',
+    retryPartial: (recovered, failed) => `已恢复 ${recovered} 项，仍有 ${failed} 项未恢复`,
+    recordedFailures: (n) => `资料库中还有 ${n} 项上次运行的失败记录`,
   },
   mediaView: {
     postsTab: '帖子',
@@ -1163,6 +1186,15 @@ const en: Translations = {
     etaLeft: (t) => `${t} left`,
     moreQueued: (n) => `+${n} more queued…`,
     queuedDash: '—',
+    errorNetwork: 'Download failed',
+    errorRegistrationFailed: 'File saved, library registration failed',
+    errorRegistrationMissing: 'File saved, but the library record no longer exists',
+    errorFileMissing: 'The saved file is missing — download it again',
+    retryReRegisterHint: 'Retry only re-registers this file; it will not download again',
+    actionError: 'Action failed',
+    dismissError: 'Dismiss',
+    retryPartial: (recovered, failed) => `${recovered} recovered, ${failed} still failing`,
+    recordedFailures: (n) => `${n} failure${n === 1 ? '' : 's'} recorded by a previous run`,
   },
   mediaView: {
     postsTab: 'Posts',

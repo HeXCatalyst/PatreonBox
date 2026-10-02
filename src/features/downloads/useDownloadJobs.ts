@@ -16,6 +16,13 @@ export interface DownloadJob {
   bytes_done: number;
   bytes_total: number | null;
   error: string | null;
+  /**
+   * Stable failure category from the backend (`transient`, `permanent`,
+   * `registration_failed`, `registration_missing`, `file_missing`), or null for
+   * rows recorded before the field existed. The Downloads page picks its copy
+   * from this value — never from the `error` text (see downloadFailure.ts).
+   */
+  error_kind: string | null;
 }
 
 export interface DownloadState {

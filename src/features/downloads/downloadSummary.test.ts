@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   deriveDownloadSummary,
+  partitionJobs,
   sameDownloadSummary,
   type DownloadJobStatus,
 } from "./downloadSummary";
@@ -80,5 +81,48 @@ describe("sameDownloadSummary (the P0-3 re-render gate)", () => {
   it("detects a paused-flag change with the same jobs", () => {
     const jobs = { "1": job("queued") };
     expect(sameDownloadSummary(deriveDownloadSummary(jobs, false), deriveDownloadSummary(jobs, true))).toBe(false);
+  });
+});
+
+describe("partitionJobs (which section a row lands in)", () => {
+  it("puts a failed row in the failed section, never in completed", () => {
+    // Scope: this proves the *rendering rule* — a row whose status is "failed"
+    // lands in the failed section and a "done" row in completed. Whether a
+    // failed registration actually gets status "failed" is a backend rule,
+    // covered by the Rust completion tests (T2/T3) and the worker code
+    // walkthrough, not by this file.
+    const jobs = [
+      { asset_id: "registered", status: "done" as DownloadJobStatus },
+      { asset_id: "unregistered", status: "failed" as DownloadJobStatus },
+    ];
+    const { failed, completed } = partitionJobs(jobs);
+    expect(failed.map(j => j.asset_id)).toEqual(["unregistered"]);
+    expect(completed.map(j => j.asset_id)).toEqual(["registered"]);
+  });
+
+  it("sorts every status into its own section in one pass", () => {
+    const jobs = [
+      { asset_id: "a", status: "downloading" as DownloadJobStatus },
+      { asset_id: "b", status: "paused" as DownloadJobStatus },
+      { asset_id: "c", status: "queued" as DownloadJobStatus },
+      { asset_id: "d", status: "failed" as DownloadJobStatus },
+      { asset_id: "e", status: "done" as DownloadJobStatus },
+      { asset_id: "f", status: "cancelled" as DownloadJobStatus },
+    ];
+    const buckets = partitionJobs(jobs);
+    expect(buckets.downloading.map(j => j.asset_id)).toEqual(["a"]);
+    expect(buckets.pausedJobs.map(j => j.asset_id)).toEqual(["b"]);
+    expect(buckets.queued.map(j => j.asset_id)).toEqual(["c"]);
+    expect(buckets.failed.map(j => j.asset_id)).toEqual(["d"]);
+    expect(buckets.completed.map(j => j.asset_id)).toEqual(["e"]);
+    // A cancelled row is transitional — the backend removes it — so no section
+    // renders it, exactly as before this extraction.
+    expect(Object.values(buckets).flat()).toHaveLength(5);
+  });
+
+  it("is empty for an empty queue", () => {
+    expect(partitionJobs([])).toEqual({
+      downloading: [], pausedJobs: [], queued: [], failed: [], completed: [],
+    });
   });
 });

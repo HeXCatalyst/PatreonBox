@@ -1,7 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronLeft, ChevronDown, ChevronRight, Pause, Play, RotateCcw, X, XCircle, AlertTriangle } from "lucide-react";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDownloadJobs, type DownloadJob } from "./useDownloadJobs";
+import { partitionJobs } from "./downloadSummary";
+import {
+  failureCopy,
+  retryOutcomeNotice,
+  shouldShowRetryAll,
+  canRetry,
+  canRetryAll,
+  commandErrorMessage,
+  type RetryAllOutcome,
+} from "./downloadFailure";
 import { useThroughput, STALL_SAMPLES, type ThroughputSample } from "./useThroughput";
 import { ThroughputChart } from "./ThroughputChart";
 import { useTranslation, type Translations } from "../../lib/i18n";
@@ -132,7 +142,7 @@ function ThroughputMonitor({
  * translations object.
  */
 const DownloadsRow = memo(function DownloadsRow({
-  job, speed, creatorName, t, onRetry, onRemove,
+  job, speed, creatorName, t, onRetry, onRemove, retryDisabled,
 }: {
   job: DownloadJob;
   speed: number;
@@ -140,11 +150,17 @@ const DownloadsRow = memo(function DownloadsRow({
   t: Translations["downloads"];
   onRetry: (assetId: string) => void;
   onRemove: (assetId: string) => void;
+  /** True while this row's retry is already running (see `canRetry`). */
+  retryDisabled: boolean;
 }) {
   const pct = job.bytes_total && job.bytes_total > 0 ? Math.min(100, (job.bytes_done / job.bytes_total) * 100) : null;
   const isPaused = job.status === "paused";
   const rate = fmtRate(speed);
   const eta = job.bytes_total ? fmtEta(job.bytes_total - job.bytes_done, speed) : null;
+  // Which copy this failure shows is decided by `error_kind`, not by the message
+  // text: "file saved, registration failed" must never be confused with "the
+  // download failed".
+  const failure = failureCopy(job, t);
 
   return (
     <div className="flex items-center gap-3 px-3 py-2 rounded-lg border bg-background">
@@ -152,8 +168,16 @@ const DownloadsRow = memo(function DownloadsRow({
         <div className="text-sm font-mono truncate">{job.file_name}</div>
         <div className="text-xs text-muted-foreground truncate">
           {creatorName(job.creator_id)}
-          {job.status === "failed" && job.error ? <span className="text-destructive"> · {job.error}</span> : null}
+          {job.status === "failed" && failure.label ? (
+            <span className="text-destructive">
+              {" · "}{failure.label}
+              {failure.detail ? <span className="opacity-70"> · {failure.detail}</span> : null}
+            </span>
+          ) : null}
         </div>
+        {job.status === "failed" && failure.retryHint ? (
+          <div className="text-[11px] text-muted-foreground/80 truncate">{failure.retryHint}</div>
+        ) : null}
         {/* Paused rows keep the bar: the whole point is that the file is
             part-downloaded and will continue from where it stopped. */}
         {(job.status === "downloading" || job.status === "paused") && (
@@ -184,8 +208,11 @@ const DownloadsRow = memo(function DownloadsRow({
       </div>
       <div className="flex items-center gap-1 flex-shrink-0">
         {job.status === "failed" && (
-          <button className="w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted flex items-center justify-center"
-            title={t.retry} onClick={() => onRetry(job.asset_id)}>
+          <button
+            className="w-8 h-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+            title={failure.retryHint ? `${t.retry} — ${failure.retryHint}` : t.retry}
+            disabled={retryDisabled}
+            onClick={() => onRetry(job.asset_id)}>
             <RotateCcw className="h-4 w-4" />
           </button>
         )}
@@ -213,24 +240,10 @@ export function DownloadsView({ onClose, creatorName }: DownloadsViewProps) {
   );
 
   // One pass instead of five filtered copies (P2-10): this runs per progress
-  // event, and each filter walked the entire queue.
-  const { downloading, pausedJobs, queued, failed, completed } = useMemo(() => {
-    const downloading: DownloadJob[] = [];
-    const pausedJobs: DownloadJob[] = [];
-    const queued: DownloadJob[] = [];
-    const failed: DownloadJob[] = [];
-    const completed: DownloadJob[] = [];
-    for (const j of jobs) {
-      switch (j.status) {
-        case "downloading": downloading.push(j); break;
-        case "paused": pausedJobs.push(j); break;
-        case "queued": queued.push(j); break;
-        case "failed": failed.push(j); break;
-        case "done": completed.push(j); break;
-      }
-    }
-    return { downloading, pausedJobs, queued, failed, completed };
-  }, [jobs]);
+  // event, and each filter walked the entire queue. The split itself is pure and
+  // tested (downloadSummary.partitionJobs) — including the rule that a
+  // registration failure stays in `failed` and never reaches `completed`.
+  const { downloading, pausedJobs, queued, failed, completed } = useMemo(() => partitionJobs(jobs), [jobs]);
 
   // Sampling runs for as long as this page is mounted, so the chart keeps
   // filling while you watch a queue drain — including the flat tail after the
@@ -244,27 +257,112 @@ export function DownloadsView({ onClose, creatorName }: DownloadsViewProps) {
     });
   };
 
-  const act = useCallback(async (p: Promise<unknown>) => {
-    try { await p; } catch (e) { console.error(e); }
-    refresh();
-  }, [refresh]);
+  // The only feedback the user gets for a retry that did not fully work: a
+  // rejected command (database unavailable, asset record gone, nothing left to
+  // re-queue) *or* a run that recovered some assets but not all. Both have to be
+  // visible on this page, not just in the console — a failure recorded only in
+  // the database has no queue row to emit an event for.
+  const [actionMessage, setActionMessage] = useState<
+    { severity: "error" | "notice"; text: string; detail: string | null } | null
+  >(null);
+
+  // Failures recorded in the library. The queue starts empty every launch, so
+  // this is the only way the page can offer "retry all failed" for a failure
+  // left by a previous run — and therefore the only way the structured result of
+  // that command can reach the user in that case (`shouldShowRetryAll`).
+  const [recordedFailed, setRecordedFailed] = useState(0);
+  const refreshRecordedFailures = useCallback(async () => {
+    try {
+      setRecordedFailed(await invoke<number>("count_recorded_failures", { creatorId: null }));
+    } catch (e) {
+      // A database that can't be read is reported by the actions themselves; the
+      // count just keeps its last known value rather than flashing to zero.
+      console.error("count_recorded_failures failed", e);
+    }
+  }, []);
+
+  useEffect(() => { void refreshRecordedFailures(); }, [refreshRecordedFailures]);
+
+  // One retry per asset, one bulk run at a time: a second click would reach the
+  // backend, be refused as "already running", and show up as an error banner
+  // while the first attempt is in fact succeeding. The ref is the guard (state
+  // alone is too late within a single tick); the state drives the disabled look.
+  const retryingRef = useRef<Set<string>>(new Set());
+  const [retryingIds, setRetryingIds] = useState<ReadonlySet<string>>(new Set());
+  const retryAllRunningRef = useRef(false);
+  const [retryAllRunning, setRetryAllRunning] = useState(false);
+
+  // Returns the command's value so callers can act on a structured result (the
+  // partial-retry case), or undefined when it rejected — the banner then already
+  // shows why.
+  const act = useCallback(async <T,>(p: Promise<T>): Promise<T | undefined> => {
+    try {
+      const value = await p;
+      setActionMessage(null);
+      return value;
+    } catch (e) {
+      console.error(e);
+      setActionMessage({
+        severity: "error",
+        text: t.downloads.actionError,
+        detail: commandErrorMessage(e),
+      });
+      return undefined;
+    } finally {
+      refresh();
+      void refreshRecordedFailures();
+    }
+  }, [refresh, refreshRecordedFailures, t.downloads]);
 
   // Stable row callbacks — an inline arrow here would defeat DownloadsRow's memo
   // on every parent render.
-  const handleRetry = useCallback(
-    (assetId: string) => { void act(invoke("retry_download", { assetId })); },
-    [act],
-  );
+  const handleRetry = useCallback(async (assetId: string) => {
+    if (!canRetry(assetId, retryingRef.current)) return;
+    retryingRef.current.add(assetId);
+    setRetryingIds(new Set(retryingRef.current));
+    try {
+      await act(invoke("retry_download", { assetId }));
+    } finally {
+      retryingRef.current.delete(assetId);
+      setRetryingIds(new Set(retryingRef.current));
+    }
+  }, [act]);
   const handleRemove = useCallback(
     (assetId: string) => { void act(invoke("cancel_download", { assetId })); },
     [act],
   );
+
+  // "Retry all failed" answers with what it managed to do. A partial run is not
+  // an error, but silently dropping its failure list would leave the user
+  // believing everything recovered — and for a failure that exists only in the
+  // database there is no row anywhere to say otherwise. The distinction is made
+  // on structured fields (`recovered`, `failed[].reason`), never by matching
+  // message text.
+  const handleRetryAll = useCallback(async () => {
+    if (!canRetryAll(retryAllRunningRef.current)) return;
+    retryAllRunningRef.current = true;
+    setRetryAllRunning(true);
+    try {
+      const outcome = await act(invoke<RetryAllOutcome>("retry_all_failed", { creatorId: null }));
+      if (!outcome) return; // rejected: the banner already shows the reason
+      const notice = retryOutcomeNotice(outcome, t.downloads);
+      if (notice) setActionMessage({ severity: "notice", text: notice.text, detail: notice.detail });
+    } finally {
+      retryAllRunningRef.current = false;
+      setRetryAllRunning(false);
+    }
+  }, [act, t.downloads]);
 
   // No optimistic local flip: the backend emits download-paused, which
   // useDownloadJobs applies, so the button follows the actual queue state.
   const togglePause = async () => {
     await act(invoke(paused ? "resume_downloads" : "pause_downloads"));
   };
+
+  // The entry stays reachable when the only failures are records from a previous
+  // run: the resident queue has no row for those, so gating on it alone would
+  // hide the entry — and the feedback it carries — from the user entirely.
+  const showRetryAll = shouldShowRetryAll({ residentFailed: failed.length, recordedFailed });
 
   const renderRow = (j: DownloadJob) => (
     <DownloadsRow
@@ -275,6 +373,7 @@ export function DownloadsView({ onClose, creatorName }: DownloadsViewProps) {
       t={t.downloads}
       onRetry={handleRetry}
       onRemove={handleRemove}
+      retryDisabled={!canRetry(j.asset_id, retryingIds)}
     />
   );
 
@@ -309,14 +408,16 @@ export function DownloadsView({ onClose, creatorName }: DownloadsViewProps) {
           <span>{t.downloads.countDownloading(downloading.length)}</span>
           <span>{t.downloads.countQueued(queued.length)}</span>
           {pausedJobs.length > 0 && <span>{t.downloads.countPaused(pausedJobs.length)}</span>}
-          {failed.length > 0 && <span className="text-destructive">{t.downloads.countFailed(failed.length)}</span>}
+          {failed.length > 0
+            ? <span className="text-destructive">{t.downloads.countFailed(failed.length)}</span>
+            : recordedFailed > 0 && <span className="text-destructive">{t.downloads.recordedFailures(recordedFailed)}</span>}
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={togglePause}>
             {paused ? <><Play /> {t.downloads.resumeAll}</> : <><Pause /> {t.downloads.pauseAll}</>}
           </Button>
-          {failed.length > 0 && (
-            <Button variant="outline" size="sm" onClick={() => act(invoke("retry_all_failed", { creatorId: null }))}>
+          {showRetryAll && (
+            <Button variant="outline" size="sm" onClick={handleRetryAll} disabled={!canRetryAll(retryAllRunning)}>
               <RotateCcw /> {t.downloads.retryAllFailed}
             </Button>
           )}
@@ -338,6 +439,30 @@ export function DownloadsView({ onClose, creatorName }: DownloadsViewProps) {
       />
 
       <div className="flex-1 overflow-y-auto px-4 pb-6">
+        {actionMessage && (
+          <div className={`mt-4 flex items-start gap-2 rounded-lg border px-3 py-2 ${
+            actionMessage.severity === "error" ? "border-destructive/40 bg-destructive/5" : "bg-muted/30"
+          }`}>
+            <AlertTriangle className={`h-4 w-4 mt-0.5 flex-shrink-0 ${
+              actionMessage.severity === "error" ? "text-destructive" : "text-muted-foreground"
+            }`} />
+            <div className="min-w-0 flex-1">
+              <div className={`text-sm font-medium ${actionMessage.severity === "error" ? "text-destructive" : ""}`}>
+                {actionMessage.text}
+              </div>
+              {actionMessage.detail && (
+                <div className="text-xs text-muted-foreground break-words">{actionMessage.detail}</div>
+              )}
+            </div>
+            <button
+              className="flex-shrink-0 text-muted-foreground hover:text-foreground"
+              title={t.downloads.dismissError}
+              onClick={() => setActionMessage(null)}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         {nothing ? (
           <div className="p-10 text-center text-sm text-muted-foreground">
             {t.downloads.empty}

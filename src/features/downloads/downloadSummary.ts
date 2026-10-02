@@ -58,3 +58,44 @@ export function deriveDownloadSummary(
 export function sameDownloadSummary(a: DownloadSummary, b: DownloadSummary): boolean {
   return a.activeCount === b.activeCount && a.status === b.status;
 }
+
+/** The Downloads page's sections, in render order. */
+export interface DownloadJobBuckets<T> {
+  downloading: T[];
+  pausedJobs: T[];
+  queued: T[];
+  failed: T[];
+  completed: T[];
+}
+
+/**
+ * Split the queue into the Downloads page's sections in one pass. Pure, so the
+ * rule that matters for the registration fix is testable without a DOM: a job
+ * reaches `completed` only by having status "done", which the backend now sets
+ * only after the asset is registered. A registration failure lands in `failed`
+ * and stays visible there.
+ *
+ * `cancelled` rows fall in no bucket: a cancelled job is either removed by its
+ * worker or dropped by the cancel commands, so there is nothing to render.
+ */
+export function partitionJobs<T extends { status: DownloadJobStatus }>(
+  jobs: readonly T[],
+): DownloadJobBuckets<T> {
+  const buckets: DownloadJobBuckets<T> = {
+    downloading: [],
+    pausedJobs: [],
+    queued: [],
+    failed: [],
+    completed: [],
+  };
+  for (const job of jobs) {
+    switch (job.status) {
+      case "downloading": buckets.downloading.push(job); break;
+      case "paused": buckets.pausedJobs.push(job); break;
+      case "queued": buckets.queued.push(job); break;
+      case "failed": buckets.failed.push(job); break;
+      case "done": buckets.completed.push(job); break;
+    }
+  }
+  return buckets;
+}
