@@ -1,7 +1,7 @@
-import Database from '@tauri-apps/plugin-sql';
+import Database from './libraryConnection';
 import { invoke } from '@tauri-apps/api/core';
 import { Creator, Post, Asset, Comment, FavoriteAsset } from '../types/db';
-import { mediaKindOf, ALL_MEDIA_KINDS, type MediaKind } from './media';
+import { mediaKindOf, MEDIA_EXTENSIONS, type MediaKind } from './media';
 import { ensurePostsColumns } from './schemaHeal';
 import { buildFtsMatch } from './ftsMatch';
 
@@ -20,8 +20,7 @@ export function getDb(): Promise<Database> {
 
 async function initializeLibrary(): Promise<Database> {
   // The SQL plugin preloads and migrates this pool before native startup jobs.
-  const dbInstance = Database.get('sqlite:patreonbox.db');
-  await dbInstance.execute("PRAGMA foreign_keys = ON").catch(() => {});
+  const dbInstance = Database.get();
 
   // Schema changes belong in the versioned migrations in src-tauri/src/lib.rs.
   // The single exception is ensurePostsColumns below: the posts.is_starred /
@@ -508,39 +507,32 @@ export async function getPostBody(postId: string): Promise<{
   return rows[0] ?? { content_rendered_html: null, content_raw: null };
 }
 
-/**
- * All downloaded media assets (images, videos, audio) for a creator, across
- * every post, ordered by the source post's date. Powers the per-creator Media
- * view. `kinds` narrows the result (default: everything renderable).
- */
-export async function getCreatorMedia(
-  creatorId: string,
-  order: 'desc' | 'asc' = 'desc',
-  kinds: MediaKind[] = ALL_MEDIA_KINDS,
-): Promise<Asset[]> {
-  if (kinds.length === 0) return []; // `IN ()` isn't valid SQL, and no kinds means no results anyway
+export const MEDIA_PAGE_SIZE = 200;
+export interface MediaMonth { month: string; count: number }
+
+// Keep the filter identical for the timeline and every page. Legacy rows may
+// have no media_type, or the wrong one. Only static extensions enter the SQL.
+function mediaQuery(kinds: MediaKind[]) {
+  const extensions = kinds.flatMap(kind => MEDIA_EXTENSIONS[kind]);
+  const matches = extensions.map(ext => `a.file_name LIKE '%.${ext}'`).join(' OR ');
+  return `FROM assets a JOIN posts p ON a.post_id = p.id
+          WHERE p.creator_id = ? AND a.downloaded_at IS NOT NULL AND (${matches || '0'})`;
+}
+
+export async function getMediaTimeline(creatorId: string, order: 'desc' | 'asc', kinds: MediaKind[]): Promise<MediaMonth[]> {
   const db = await getDb();
-  const dir = order === 'asc' ? 'ASC' : 'DESC';
-  // Pre-filter on the stored media_type so PDFs, archives and unselected kinds
-  // never cross the IPC boundary — switching the kind filter used to pull every
-  // downloaded asset the creator has and discard most of it in JS.
-  //
-  // `media_type IS NULL` has to pass through: rows written before that column
-  // existed have no value, and dropping them would make old assets vanish from
-  // the wall. The mediaKindOf pass below is what resolves those, and it also
-  // keeps the filename extension as the final authority for everything else.
-  const kindPlaceholders = kinds.map(() => '?').join(', ');
-  const rows = await db.select<Asset[]>(
-    `SELECT ${ASSET_LIST_COLUMNS}, p.published_at AS published_at
-     FROM assets a
-     JOIN posts p ON a.post_id = p.id
-     WHERE p.creator_id = ? AND a.downloaded_at IS NOT NULL
-       AND (a.media_type IN (${kindPlaceholders}) OR a.media_type IS NULL)
-     ORDER BY COALESCE(p.published_at, p.created_at) ${dir}, a.created_at ASC`,
-    [creatorId, ...kinds],
-  );
-  const want = new Set(kinds);
-  return rows.filter(a => { const k = mediaKindOf(a.file_name); return k !== null && want.has(k); });
+  return db.select(`SELECT substr(COALESCE(p.published_at,p.created_at),1,7) AS month, COUNT(*) AS count
+    ${mediaQuery(kinds)} GROUP BY month ORDER BY month ${order === 'asc' ? 'ASC' : 'DESC'}`, [creatorId]);
+}
+
+export async function getCreatorMedia(
+  creatorId: string, order: 'desc' | 'asc', kinds: MediaKind[], offset: number,
+): Promise<Asset[]> {
+  const db = await getDb();
+  return db.select(`SELECT ${ASSET_LIST_COLUMNS}, p.published_at AS published_at
+    ${mediaQuery(kinds)}
+    ORDER BY COALESCE(p.published_at, p.created_at) ${order === 'asc' ? 'ASC' : 'DESC'}, a.created_at, a.id
+    LIMIT ? OFFSET ?`, [creatorId, MEDIA_PAGE_SIZE, offset]);
 }
 
 /**

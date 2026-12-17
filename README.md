@@ -16,34 +16,40 @@ A local-first desktop app for archiving, browsing, and reading your [Patreon](ht
 
 - **Two layouts** — classic three panes (sidebar / post list / reading view), or **Workbench** (icon rail + reading canvas + filmstrip dock)
 - **Zen reading mode** — hide the surrounding chrome and keep just the text
-- **Timeline** — an "all activity" river across every creator
-- **⌘K command palette** — jump to a creator, switch views, run common actions
-- **Media wall** — a per-creator wall (X-style) of images, video, and audio, filterable by kind
+- **Timeline** — open All activity in Workbench to browse the 300 most recent synced posts across creators
+- **Command palette** — press ⌘K or Ctrl+K to jump to a creator, switch views, or run common actions
+- **Media wall** — browse a creator’s downloaded images, videos, and audio, filter by type, and load more as you scroll
 - **Time scrubber** — jump to any month in the media wall
 - **Post comments** — fetched and cached locally, with nested replies, an author badge, and links to commenters' profiles
-- **Favourites** — favourite individual images, plus a combined favourites page with creator filter and sorting
+- **Favourites** — view starred posts and media together and filter favourite media by creator
 - **Full-text search** — SQLite FTS5 search over post titles and content across creators
 
 **Syncing & downloads**
 
-- **One-click sync** — scrape your subscriptions and post content directly from Patreon
-- **Sync modes** — Normal (content + assets), Full (Normal + auto-download images)
-- **Incremental sync** — stop paging early once already-synced posts are found, for quick "just the new stuff" updates
-- **Pause & resume** — interrupt long syncs and pick up where you left off
+- **Subscriptions and posts** — refresh your subscriptions, then sync posts for individual creators
+- **Sync modes** — Normal saves post content and attachment details. Full also queues eligible files for download
+- **Incremental sync** — with **New posts only** enabled, syncing stops early when a whole page is already in your library
+- **Pause and resume** — pause a post sync in Classic and pick up from the saved checkpoint
 - **Global download queue** — one place to pause, resume, cancel, and retry every download
-- **Resumable downloads** — pausing keeps the partial file and continues from where it stopped
+- **Resumable downloads** — resume a paused transfer in the same session when the server supports partial downloads
 - **Throughput monitor** — live network and disk-write chart, plus per-file speed and ETA
-- **Tunable concurrency** — simultaneous downloads (1–10) and retry count
-- **Sync history** — a record of every run, with a sidebar hint when one fails
+- **Concurrency and retries** — set separate limits for downloads and comment fetching (1–10 each) and choose how often to retry temporary download failures
+- **Sync history** — review the outcome of each sync
+- **Notifications** — click the bell to review sync, comment, and download errors and jump to the relevant creator or the downloads page
+
+**Library management**
+
+- **Library backup and restore** — save posts, comments, favourites, preferences, and original media in a separate folder, with a preview and file verification before restoring
+- **Rollback** — keep your previous library and media available so you can switch back
+- **Storage migration** — move media to an empty folder and remove the original files after verification
 
 **Appearance & other**
 
-- **Colour themes** — Reading Room, Dhole, Nightwolf, Azure Fox
+- **Colour themes** — choose Default or Nightwolf, or enable Developer Mode for Reading Room, Dhole, and Azure Fox
 - **Dark/light/system theme** — respects your OS preference
 - **Bilingual UI** — switch between 中文 and English
 - **Pinned creators** — drag-to-reorder your most-visited creators
 - **Proxy support** — auto-detect the system proxy, set one manually, or turn it off
-- **Custom storage location** — move your image library anywhere, with a verified migration
 - **Demo mode** — explore the interface with bundled sample content, no login required
 - **Fully local** — no cloud, no tracking, no credentials stored
 
@@ -53,21 +59,21 @@ A local-first desktop app for archiving, browsing, and reading your [Patreon](ht
 
 ### First Launch
 
-On first launch (or whenever you're not logged in), the app opens directly to **Settings → Account**.
+On first launch, the app opens **Settings → Account**. If you already have a backup, you can restore it from **Settings → Backup and restore** before signing in.
 
 1. **Log in to Patreon** — click **Log in to Patreon** in Settings → Account. A window opens where you sign in to Patreon; the app detects a successful login automatically and closes it.
 
-2. **Sync your subscriptions** — click the refresh icon at the top of the sidebar. The app scrapes your subscriptions, and your subscribed creators appear in the sidebar.
+2. **Sync your subscriptions** — click **Sync Subscriptions** at the top left to fetch your list of creators.
 
-3. **Select a creator** — click any creator name to load their post list in the middle pane.
+3. **Select a creator** — choose a creator on the left or press ⌘K / Ctrl+K to search by name.
 
-4. **Sync posts** — click **Sync** in the post list toolbar to download posts for that creator. Choose a sync mode first:
-   - **Normal** — full post content and asset metadata
-   - **Full** — Normal + automatically downloads all images after sync
+4. **Sync posts** — in Workbench, choose a mode in the toolbar and click **Sync**. In Classic, use ▾ to pick a mode, then click the mode name to start syncing.
+   - **Normal** saves the post text and attachment details. Click **Download** later to fetch the files.
+   - **Full** also queues eligible images, audio, videos, and other attachments for download.
 
-   Check **New posts only** to stop paging as soon as an already-synced post is found — useful for a quick top-up instead of re-walking the whole feed.
+   For routine updates, select **New posts only**. If a page contains both new and previously synced posts, the app keeps going until it reaches a page of previously synced posts, the post limit, or the end of the feed.
 
-5. **Read a post** — click any post row to open it in the Reading View on the right.
+5. **Read a post** — choose a post from the filmstrip at the bottom of Workbench or from the post list in Classic.
 
 > A small scraper window appears while syncing, parked in the corner of your screen and nearly transparent. It has to stay visible: macOS suspends rendering for a fully hidden window, so Patreon's page would never fire the requests the scraper reads. If a sync stalls — Patreon asking you to log in again, say — the window grows and comes forward so you can deal with it.
 
@@ -77,14 +83,17 @@ On first launch (or whenever you're not logged in), the app opens directly to **
 
 | Control | Description |
 |---------|-------------|
-| **Max posts** input | Limit how many posts to scrape (default: from Settings) |
-| **New posts only** checkbox | Stop paging as soon as an already-synced post is found (incremental sync) |
-| **Mode** dropdown | Switch between Normal / Full before syncing |
-| **Pause** | Pause mid-sync; a resume button appears with the post count |
-| **Resume N/...** | Continue from where the last sync stopped |
-| **Resync** | Discard the checkpoint and start fresh |
-| **Cancel** | Cancel and clear the saved checkpoint |
-| **Download** | Queue this creator's pending attachments in the global download queue |
+| **Max posts** | Limit how many posts to sync. With a limit of 10, both automatic and manual downloads cover only the creator’s 10 newest posts in your library |
+| **New posts only** | Stop paging early when every post on a page has already been synced |
+| **Mode** | Switch between Normal and Full |
+| **Pause / Resume** (Classic) | Pause a post sync and resume from the saved checkpoint |
+| **Resync / Cancel** (Classic) | Resync discards the checkpoint and starts over. Cancel stops the sync and clears the checkpoint |
+| **Download** (**Assets** in Classic) | Queue pending files of the types selected in **Settings → Sync**. Videos count as attachments |
+
+**Comment backfill** — After a sync, the app checks the creator’s posts for comments. It skips posts it has already checked, including those with no comments. Click **Refresh** below a post to update its comments. Press ⌘K / Ctrl+K for two batch options.
+
+- **Fetch all comments for this creator** — select a creator first, then refresh comments on all their posts, including cached comments.
+- **Fetch comments for all posts (missing only)** — fetch comments for unchecked posts across the library.
 
 ---
 
@@ -95,7 +104,7 @@ Switch layouts in **Settings → Appearance**.
 - **Classic 3-pane** — sidebar (creators), post list, reading view.
 - **Workbench** — a slim icon rail, a large reading canvas, and a filmstrip dock along the bottom for paging through posts (scroll it horizontally with the mouse wheel, or use ← →).
 
-The **Zen** button at the top right of the reading view hides the surrounding chrome for distraction-free reading.
+In Workbench, click **Zen** at the top right of the reading view or press F to hide the surrounding controls.
 
 ![Appearance settings: theme, colour theme, and layout](screenshots/appearance.jpg)
 
@@ -105,25 +114,25 @@ The **Zen** button at the top right of the reading view hides the surrounding ch
 
 Open the downloads page from the sidebar to manage everything in one place.
 
-- **Throughput monitor** — the chart shows network in (filled area) against disk writes (thin line). They normally track each other; bytes arriving with the disk line flat means data isn't landing (a full volume, a permissions problem). Collapsible.
+- **Throughput monitor** — expand or collapse the chart at the top to compare download and disk write speeds.
 - **Per file** — live speed, bytes done / total, and estimated time left.
-- **Pause all / Resume** — pausing genuinely stops in-flight transfers and keeps what's downloaded; resuming continues from that point rather than starting over.
-- **Cancel** — discards partial files, so you're never left with half a file on disk.
-- **Retry** — failed downloads can be retried individually or in bulk.
+- **Pause / Resume** — pausing keeps the partial file. Resume before closing the app to continue from where you left off. If the server doesn’t support partial downloads, the transfer starts over.
+- **Cancel** — discard the partial file for that download.
+- **Retry** — retry failed tasks individually or in bulk, even after restarting the app. If you see “File saved, library registration failed”, retrying only registers the existing file in your library.
 
-> **On failures:** Patreon's image links are signed and expire. A 403 from an expired link is a permanent failure and isn't retried automatically — re-syncing the creator's posts mints fresh links, and a retry works after that.
+> If an expired download link causes a 403 error, the app won’t retry automatically. Clear **New posts only**, raise the post limit to include the affected post, then sync again before retrying the download.
 
 ---
 
 ### Favourites
 
-- **Star a post** — click the **☆** icon next to any post row; it turns amber (★).
-- **Favourite an image** — hover any image on the media wall and click the star in its corner.
-- **Favourites page** — open it from the sidebar for everything you've kept across all creators. Media and Posts tabs, with a creator filter, sorting by favourited/published date, name, or size, and a thumbnail size slider.
+- **Star a post** — click the star in the reading view or the **☆** next to a post in Classic.
+- **Favourite media** — hover over an image, video, or audio item on the media wall and click the star in the top right corner.
+- **Favourites page** — open it from the sidebar and switch between Media and Posts. In Media, filter by creator, sort by date favourited, publication date, name, or size, and adjust thumbnail size.
 
 ---
 
-### Creators Sidebar
+### Creators Sidebar (Classic)
 
 | Feature | How |
 |---------|-----|
@@ -150,40 +159,58 @@ Open the downloads page from the sidebar to manage everything in one place.
 
 ### Media View
 
-Each creator's page has a **Posts / Media** toggle in the header. Switch to **Media**
-for an X-style wall that gathers every downloaded file from that creator across all
-posts:
+Switch to **Media** on a creator’s page to browse downloaded images, videos, and audio. The wall loads items as you scroll or jump to a month.
 
 - **Kind filter** — All / Images / Video / Audio.
 - **Sort** — toggle Newest / Oldest first.
 - **Density** — use the small/large slider to resize thumbnails.
 - **Time scrubber** — drag the date pill or use the month wheel to jump through the archive; there are also jump-to-top and jump-to-bottom buttons.
 - **Lightbox** — click anything to open it full-screen and page through the creator's entire media set; videos play in place.
-- **Bulk management** — enter select mode to pick several files and delete them locally.
+- **Bulk management** — enter selection mode, click individual items or drag across several, then delete the selected local files.
 
 ![Media wall with kind filter, sorting, and density control](screenshots/media-wall.jpg)
 
-Only downloaded files appear here — sync/download from the Posts view first.
+By default, the media wall moves files to Trash. Files that can’t be moved stay in place. For permanent deletion, choose **Delete directly** in **Settings → Storage → Delete mode**.
+
+---
+
+### Library Backup and Restore
+
+Open **Settings → Backup and restore**. Each backup creates a separate **unencrypted** folder. Keep it secure and copy the entire folder when moving it.
+
+A backup includes creators, posts, tags, comments, favourites, read status, pinned creator order, sync history, preferences, and downloaded originals and attachments. It excludes account details, login credentials, proxy settings, temporary download links, partial downloads, and thumbnails.
+
+- **Create backup** — choose a location and click **Check and preview**. Review file counts, missing originals, and available space, then click **Create backup**. Syncs, comment fetching, and downloads pause during backup. You can still browse in read-only mode.
+- **Restore library** — select the backup folder and a separate empty folder for the restored media. **Restore preferences** is selected by default. Clear it to keep your local preferences. Click **Check and preview**, review the details, then click **Confirm and prepare switch**. Once verification finishes, click **Restart and switch now**.
+- **Return to previous library** — the app keeps the original library and media. Changes in the two libraries are never merged. To switch back, select the previous library by date, preview it, confirm, and restart.
+
+The preview lists originals already missing at backup time. Those attachments appear as undownloaded after restore. The backup preserves unregistered files without linking them to posts. If a file saved in the backup later goes missing or becomes corrupt, verification blocks the switch and leaves your current library intact.
+
+You can browse offline immediately after restoring. Start online tasks manually. Sign in again and sync the relevant posts before downloading more files.
+
+> To move your media to a different location, finish or cancel queued downloads, then choose an empty folder in **Settings → Storage**. Migration removes the original files after verification. Use **Create backup** to keep a separate copy.
 
 ---
 
 ### Settings
 
-Open **Settings** from the bottom of the sidebar. It's organized into the following sections:
+Open **Settings** at the bottom of the sidebar.
 
 | Section | What it covers |
 |---------|----------------|
-| **Account** | Log in to / out of Patreon. Shows your account once connected. The app opens here on launch when you're not logged in. |
-| **Sync** | Default max posts, default sync mode, download timeout, simultaneous downloads (1–10), retry count, download delay and jitter, and which asset types to download. |
+| **Account** | Sign in to Patreon, view your connected account, or sign out. |
+| **Sync** | Set the default post limit, sync mode, file types, download timeout, retries, delay, and jitter. Adjust concurrency separately for downloads and comment fetching. |
+| **Sync History** | Review or clear sync history and rebuild the full-text search index. |
 | **Network / Proxy** | Proxy mode — **Auto** (use the system proxy), **Manual** (enter a proxy URL), or **Off**. |
-| **Storage** | Shows disk usage, lets you open the image folder, move it to a custom location, and migrate the existing library there with verification. |
+| **Storage** | Check disk usage, open or move the media folder, and set how the media wall deletes files. |
+| **Backup and restore** | Back up your library, restore a backup, or switch back to a previous library. |
+| **Migration Log** | Review migration dates, source and destination folders, file counts, total size, verification methods, and results. |
 | **Appearance** | Theme (Light / Dark / System), colour theme, and layout (Classic / Workbench). |
-| **Language** | UI language: 中文 / English. |
-| **Sync History** | A record of past syncs; failures raise a dot in the sidebar. |
-| **Self-Check** | Verifies folders, database, proxy, and connectivity. |
-| **About** | App version, and (for advanced users) Developer Mode, a debug-output mode, and a Demo Mode toggle. |
+| **Language** | Switch the interface between 中文 and English. |
+| **About** | Check the app version and turn Developer Mode on or off. |
+| **Developer Mode** | Appears when enabled in About. Includes Demo Mode, the performance HUD, debug output, and Self-Check. |
 
-> **Defaults:** Developer options are off out of the box — Developer Mode is disabled, Demo Mode is off, and debug output is set to **none** (nothing is printed). Theme defaults to Dark with the **Nightwolf** colour theme, the layout to **Workbench**, and language to English.
+> The app defaults to Dark with the **Nightwolf** colour theme, the **Workbench** layout, and English. Developer Mode and Demo Mode are off by default.
 
 ![Settings — Sync preferences](screenshots/settings-sync.jpg)
 
@@ -191,17 +218,18 @@ Open **Settings** from the bottom of the sidebar. It's organized into the follow
 
 ### Developer Mode
 
-Enabling it in **Settings → About** unlocks:
+Enable Developer Mode in **Settings → About**. Scraper windows then appear at full size and opacity. Open **Settings → Developer Mode** for the following controls.
 
 - **Performance HUD** — a draggable overlay showing frame rate, CPU, and memory for this process and its children.
-- **Visible scraper windows** — full-size, opaque scraper windows, so you can watch a scrape happen.
-- **Debug output** — send logs to a terminal or a file.
+- **Demo Mode** — browse bundled sample content and trigger sample notifications.
+- **Debug Output** — choose Standalone Terminal, Current Terminal, or No Output.
+- **Self-Check** — check folders, the database, the proxy, and network connectivity.
 
 ---
 
 ### Clearing Data
 
-Click the 🗑 trash icon in the post list toolbar to delete all synced posts and images for a creator. The creator entry itself stays in the sidebar and can be re-synced anytime.
+In Classic, click the 🗑 icon in the post list toolbar and confirm to **permanently delete** the creator’s synced posts, comments, attachments, and downloaded files. This also clears the sync checkpoint. The media wall’s delete mode does not apply here. The creator stays in the sidebar so you can sync again.
 
 ---
 

@@ -5,6 +5,13 @@
       "description": "Local desktop commands for the main window.",
       "commands": {
         "allow": [
+          "library_query",
+          "library_status",
+          "preview_library_transfer",
+          "run_library_transfer",
+          "cancel_library_transfer",
+          "restart_library",
+          "confirm_library",
           "resolve_app_data_dir",
           "resolve_images_dir",
           "ensure_demo_assets_on_disk",

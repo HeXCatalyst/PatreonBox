@@ -12,7 +12,7 @@ pub fn images_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     let custom = state.0.read().map_err(|e| e.to_string())?.custom_images_dir.clone();
     match custom {
         Some(p) => Ok(std::path::PathBuf::from(p)),
-        None => Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("images")),
+        None => Ok(super::library::directory(app).join("images")),
     }
 }
 
@@ -32,7 +32,7 @@ pub fn asset_full_path(app: &AppHandle, local_path: &str) -> Result<std::path::P
 
 #[tauri::command(async)]
 pub fn resolve_app_data_dir(app: AppHandle) -> Result<String, String> {
-    let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let app_data_dir = super::library::directory(&app);
     Ok(app_data_dir.to_string_lossy().to_string())
 }
 
@@ -84,6 +84,7 @@ pub async fn save_asset_to_downloads(app: AppHandle, local_path: String) -> Resu
 
 #[tauri::command(async)]
 pub async fn clear_creator_data(app: AppHandle, creator_id: String) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     // The cascading DELETEs (assets/post_tags, ~10k rows) and the remove_dir_all
     // over tens of thousands of image files would freeze the UI if run on the
     // main thread. Hold the migration guard throughout the blocking work.
@@ -128,6 +129,7 @@ pub async fn clear_creator_data(app: AppHandle, creator_id: String) -> Result<()
 
 #[tauri::command(async)]
 pub async fn delete_creator(app: AppHandle, creator_id: String) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     // Same reasoning as clear_creator_data: the cascading DELETEs plus the
     // remove_dir_all over the creator's images run off the main thread.
     tauri::async_runtime::spawn_blocking(move || {
@@ -185,6 +187,7 @@ pub struct DeleteOutcome {
 
 #[tauri::command]
 pub async fn delete_downloaded_assets(app: AppHandle, asset_ids: Vec<String>, delete_mode: String) -> Result<DeleteOutcome, String> {
+    let _permit = super::library::mutate(&app)?;
     if asset_ids.is_empty() { return Ok(DeleteOutcome::default()); }
     // Per-asset loop does a DB lookup, a file delete (or trash), a thumbnail
     // delete and an UPDATE — repeated for every selected asset, so a multi-select
@@ -387,6 +390,7 @@ mod tests {
 /// switched on.
 #[tauri::command(async)]
 pub fn ensure_demo_assets_on_disk(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let lock = app.state::<super::ImageMigrationLock>();
     let _guard = lock.shared()?;
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;

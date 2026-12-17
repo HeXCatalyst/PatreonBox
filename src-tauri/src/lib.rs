@@ -251,17 +251,26 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 pub fn run() {
     let migrations = library_migrations();
 
+    let mut context = app_context();
+    let base = dirs::data_dir().expect("Application data directory unavailable").join(&context.config().identifier);
+    let layout = commands::library::Layout::boot(base).expect("Cannot open library safely");
+    let db_url = layout.url.clone();
+    context.config_mut().plugins.0.insert("sql".into(), serde_json::json!({"preload":[db_url]}));
+
     tauri::Builder::default()
+        .manage(layout)
+        .manage(commands::library::Gate::default())
         .setup(|app| {
             use tauri::Manager;
             let app_data_dir = app.path().app_data_dir().expect("failed to get app data dir");
+            let library_dir = commands::library::directory(app.handle());
             std::fs::create_dir_all(&app_data_dir).unwrap_or_default();
 
             eprintln!("DEBUG: App data dir = {:?}", app_data_dir);
 
             // Load persisted settings (fall back to defaults if file missing/corrupt)
             let settings = {
-                let path = app_data_dir.join("settings.json");
+                let path = library_dir.join("settings.json");
                 std::fs::read_to_string(&path)
                     .ok()
                     .and_then(|s| serde_json::from_str(&s).ok())
@@ -273,7 +282,7 @@ pub fn run() {
             // migration has already relocated it.
             let images_dir = settings.custom_images_dir.clone()
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| app_data_dir.join("images"));
+                .unwrap_or_else(|| library_dir.join("images"));
             std::fs::create_dir_all(&images_dir).unwrap_or_default();
             app.asset_protocol_scope().allow_directory(&images_dir, true)?;
 
@@ -293,12 +302,12 @@ pub fn run() {
             // to #[serde(default)]), then we mark it set immediately so a crash
             // mid-backfill re-runs on next launch (safe — idempotent, skips
             // existing thumbs) rather than silently skipping the work.
-            let needs_thumb_backfill = !settings.thumbs_backfilled;
+            let needs_thumb_backfill = !settings.thumbs_backfilled && !app.state::<commands::library::Layout>().testing();
             app.manage(commands::AppSettingsState(std::sync::RwLock::new(settings)));
 
             // Load persisted account info (None if file missing/corrupt = logged out)
             let account_info = {
-                let path = app_data_dir.join("account.json");
+                let path = library_dir.join("account.json");
                 std::fs::read_to_string(&path)
                     .ok()
                     .and_then(|s| serde_json::from_str(&s).ok())
@@ -332,7 +341,7 @@ pub fn run() {
                 // (idempotent, skips existing thumbs). Persist immediately so
                 // the flag survives even if backfill is still in flight.
                 if let Some(state) = app.try_state::<commands::AppSettingsState>() {
-                    let _ = state.update_at(&app_data_dir.join("settings.json"), |s| {
+                    let _ = state.update_at(&library_dir.join("settings.json"), |s| {
                         s.thumbs_backfilled = true;
                     });
                 }
@@ -352,10 +361,17 @@ pub fn run() {
         ))
         .manage(commands::ImageMigrationLock::default())
         .manage(commands::DownloadManagerState::new())
-        .plugin(SqlBuilder::default().add_migrations("sqlite:patreonbox.db", migrations).build())
+        .plugin(SqlBuilder::default().add_migrations(&db_url, migrations).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            commands::library::library_query,
+            commands::library::library_status,
+            commands::library::preview_library_transfer,
+            commands::library::run_library_transfer,
+            commands::library::cancel_library_transfer,
+            commands::library::restart_library,
+            commands::library::confirm_library,
             commands::file_ops::resolve_app_data_dir,
             commands::file_ops::resolve_images_dir,
             commands::file_ops::ensure_demo_assets_on_disk,
@@ -423,7 +439,7 @@ pub fn run() {
             commands::search::rebuild_search_index,
             commands::search::refresh_search_index,
         ])
-        .run(app_context())
+        .run(context)
         .expect("error while running tauri application");
 }
 
@@ -452,9 +468,11 @@ mod permission_tests {
         ];
         // Only the preloaded library is needed. No webview should open a new database.
         assert!(!allowed("main", "plugin:sql|load", &Origin::Local));
+        assert!(!allowed("main", "plugin:sql|execute", &Origin::Local));
+        assert!(!allowed("main", "plugin:sql|select", &Origin::Local));
         for (window, report) in windows {
             assert!(!allowed(window, "plugin:sql|load", &patreon));
-            for cmd in ["plugin:sql|execute", "plugin:sql|select",
+            for cmd in ["library_query", "run_library_transfer", "confirm_library", "restart_library",
                         "plugin:dialog|open", "clear_all_data", "read_settings", "write_settings",
                         "migrate_images_dir", "delete_downloaded_assets", "open_asset_in_system"] {
                 assert!(!allowed(window, cmd, &patreon), "{window} must not have {cmd}");

@@ -268,10 +268,8 @@ fn detect_env_https_proxy() -> Option<String> {
 ///    (e.g. a checkpoint) overlaps two writers.
 ///  - `foreign_keys=ON`      — enforce cascade/integrity constraints.
 pub fn open_db(app: &AppHandle) -> Result<rusqlite::Connection, String> {
-    let db_path = app.path().app_data_dir()
-        .map_err(|e| format!("Failed to get app data dir: {}", e))?
-        .join("patreonbox.db");
-    let conn = rusqlite::Connection::open(&db_path)
+    let db_path = super::library::directory(app).join("patreonbox.db");
+    let conn = rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|e| format!("Failed to open database: {}", e))?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;\

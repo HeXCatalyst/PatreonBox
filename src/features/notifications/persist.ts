@@ -1,6 +1,9 @@
 import { AppNotification, MAX_HISTORY, NotifySeverity } from "./store";
 
-export const STORAGE_KEY = "patreonbox.notifications.v1";
+export let STORAGE_KEY = "patreonbox.notifications.v1";
+export function setNotificationLibrary(slot: string) {
+  STORAGE_KEY = "patreonbox.notifications.v1" + (slot === "sqlite:patreonbox.db" ? "" : "." + slot);
+}
 
 /** The slice of the Storage API we need — lets tests pass a plain fake. */
 export interface NotificationStorage {

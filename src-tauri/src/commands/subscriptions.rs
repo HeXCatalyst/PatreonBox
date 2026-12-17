@@ -17,6 +17,7 @@ pub struct ScrapedSubscriptionsState(pub std::sync::Mutex<Option<Vec<ScrapedCrea
 
 #[tauri::command]
 pub async fn scrape_subscriptions(app: AppHandle) -> Result<Vec<ScrapedCreatorData>, String> {
+    let _permit = super::library::mutate(&app)?;
     use tauri::{WebviewWindowBuilder, WebviewUrl};
 
     eprintln!("DEBUG: scrape_subscriptions command called from React");
@@ -243,7 +244,9 @@ pub async fn scrape_subscriptions(app: AppHandle) -> Result<Vec<ScrapedCreatorDa
     eprintln!("DEBUG: Scraper window created. Waiting for init_script to send data via invoke...");
 
     // Poll the Mutex state until report_scraped_subscriptions fills it
+    drop(_permit);
     for i in 0..30 {
+        let _permit = super::library::checkpoint(&app).await;
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
         let creators_opt = {
@@ -258,9 +261,7 @@ pub async fn scrape_subscriptions(app: AppHandle) -> Result<Vec<ScrapedCreatorDa
 
             // BACKUP: Write to file so frontend can read it even if invoke return fails
             let json = serde_json::to_string(&creators).unwrap_or_default();
-            let backup_path = app.path().app_data_dir()
-                .map(|d| d.join("patreon_scraped.json"))
-                .unwrap_or_else(|_| std::path::PathBuf::from("/tmp/patreon_scraped.json"));
+            let backup_path = super::library::directory(&app).join("patreon_scraped.json");
             let _ = std::fs::write(&backup_path, &json);
             eprintln!("DEBUG: Wrote {} bytes to {:?}", json.len(), backup_path);
 
@@ -289,6 +290,7 @@ pub async fn scrape_subscriptions(app: AppHandle) -> Result<Vec<ScrapedCreatorDa
     }
 
     // Timeout — close the window
+    let _permit = super::library::checkpoint(&app).await;
     close_window(&app, "subscription-scraper");
 
     let msg = "Scraping timed out after 30 seconds. Please try again.".to_string();
@@ -333,13 +335,12 @@ fn patreon_canonical_url(raw: &str) -> String {
     }
 }
 
-#[tauri::command]
-pub async fn save_scraped_to_db(app: AppHandle) -> Result<usize, String> {
+#[tauri::command(async)]
+pub fn save_scraped_to_db(app: AppHandle) -> Result<usize, String> {
+    let _permit = super::library::mutate(&app)?;
     eprintln!("DEBUG: save_scraped_to_db called");
 
-    let scraped_path = app.path().app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("patreon_scraped.json");
+    let scraped_path = super::library::directory(&app).join("patreon_scraped.json");
     let json_str = std::fs::read_to_string(&scraped_path)
         .map_err(|e| format!("Failed to read scraped file: {}", e))?;
 
@@ -490,6 +491,7 @@ pub async fn save_scraped_to_db(app: AppHandle) -> Result<usize, String> {
 // "sync_threadpool" in Tauri v2, no signature change).
 #[tauri::command(async)]
 pub fn set_creator_pinned(app: AppHandle, id: String, pinned: bool) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let conn = open_db(&app)?;
     if pinned {
         conn.execute(
@@ -509,6 +511,7 @@ pub fn set_creator_pinned(app: AppHandle, id: String, pinned: bool) -> Result<()
 
 #[tauri::command(async)]
 pub fn reorder_pinned_creators(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let conn = open_db(&app)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     for (i, id) in ids.iter().enumerate() {

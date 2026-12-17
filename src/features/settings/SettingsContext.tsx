@@ -1,5 +1,6 @@
-import { createContext, useContext, useState, useCallback, useRef, ReactNode } from "react";
+import { createContext, useContext, useState, useMemo, useCallback, useRef, ReactNode } from "react";
 import { AppSettings, DEFAULT_SETTINGS } from "../../types/settings";
+import { readOnly } from "../../lib/libraryTransfer";
 import { loadSettings, saveSettings } from "../../lib/settings";
 
 interface SettingsContextValue {
@@ -25,6 +26,7 @@ export function SettingsProvider({
   const settingsRef = useRef<AppSettings>(initial);
 
   const updateSettings = useCallback(async (partial: Partial<AppSettings>) => {
+    if (readOnly()) return;
     const next = { ...settingsRef.current, ...partial };
     settingsRef.current = next;
     setSettings(next);
@@ -42,8 +44,9 @@ export function SettingsProvider({
     setSettings(fresh);
   }, []);
 
+  const value = useMemo(() => ({ settings, updateSettings, refreshSettings }), [settings, updateSettings, refreshSettings]);
   return (
-    <SettingsContext.Provider value={{ settings, updateSettings, refreshSettings }}>
+    <SettingsContext.Provider value={value}>
       {children}
     </SettingsContext.Provider>
   );

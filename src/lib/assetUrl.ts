@@ -14,6 +14,7 @@ import { invoke, convertFileSrc } from "@tauri-apps/api/core";
  *    bytes. The download timestamp is appended as a cache-buster.
  */
 
+let generation = 0;
 let imagesDirPromise: Promise<string> | null = null;
 const subscribers = new Set<(dir: string) => void>();
 
@@ -24,12 +25,15 @@ const subscribers = new Set<(dir: string) => void>();
  */
 export function getImagesDir(): Promise<string> {
   if (!imagesDirPromise) {
-    imagesDirPromise = invoke<string>("resolve_images_dir").catch(err => {
-      // Don't cache a rejection: a transient failure would otherwise wedge every
-      // later caller on the same dead promise for the rest of the session.
-      imagesDirPromise = null;
-      throw err;
-    });
+    const request = generation;
+    imagesDirPromise = invoke<string>("resolve_images_dir")
+      .then(dir => request === generation ? dir : getImagesDir())
+      .catch(err => {
+        if (request !== generation) return getImagesDir();
+        // Do not leave a rejected promise in the directory cache.
+        imagesDirPromise = null;
+        throw err;
+      });
   }
   return imagesDirPromise;
 }
@@ -44,6 +48,7 @@ export function getImagesDir(): Promise<string> {
  * problem by accident.)
  */
 export function invalidateImagesDir(): void {
+  generation++;
   imagesDirPromise = null;
   getImagesDir()
     .then(dir => subscribers.forEach(fn => fn(dir)))

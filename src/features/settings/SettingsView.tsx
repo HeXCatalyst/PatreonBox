@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import {
-  ChevronLeft, UserRound, RefreshCw, History, Globe, HardDrive,
+  Archive, ChevronLeft, UserRound, RefreshCw, History, Globe, HardDrive,
   Palette, Languages, Info, Wrench, FolderInput, type LucideIcon,
 } from "lucide-react";
 import { SyncSection } from "./sections/SyncSection";
 import { NetworkSection } from "./sections/NetworkSection";
+import { BackupSection } from "./sections/BackupSection";
 import { StorageSection } from "./sections/StorageSection";
 import { AppearanceSection } from "./sections/AppearanceSection";
 import { LanguageSection } from "./sections/LanguageSection";
@@ -16,7 +17,7 @@ import { MigrationHistorySection } from "./sections/MigrationHistorySection";
 import { useTranslation } from "../../lib/i18n";
 import { useSettings } from "./SettingsContext";
 
-type Section = 'account' | 'sync' | 'history' | 'network' | 'storage' | 'migration' | 'appearance' | 'language' | 'about' | 'developer';
+type Section = 'backup' | 'account' | 'sync' | 'history' | 'network' | 'storage' | 'migration' | 'appearance' | 'language' | 'about' | 'developer';
 
 const SECTION_MAP: Record<Section, React.ComponentType<{ onNavigate?: (s: Section) => void }>> = {
   account:    AccountSection,
@@ -24,6 +25,7 @@ const SECTION_MAP: Record<Section, React.ComponentType<{ onNavigate?: (s: Sectio
   history:    SyncHistorySection,
   network:    NetworkSection,
   storage:    StorageSection,
+  backup:     BackupSection,
   migration:  MigrationHistorySection,
   appearance: AppearanceSection,
   language:   LanguageSection,
@@ -59,6 +61,7 @@ export function SettingsView({ onClose, initialSection = 'account' }: SettingsVi
     { key: 'history',    label: t.settingsNav.history,    icon: History },
     { key: 'network',    label: t.settingsNav.network,    icon: Globe },
     { key: 'storage',    label: t.settingsNav.storage,    icon: HardDrive },
+    { key: 'backup',     label: t.backup.title,           icon: Archive },
     { key: 'migration',  label: t.settingsNav.migration,  icon: FolderInput },
     { key: 'appearance', label: t.settingsNav.appearance, icon: Palette },
     { key: 'language',   label: t.settingsNav.language,   icon: Languages },
@@ -81,7 +84,7 @@ export function SettingsView({ onClose, initialSection = 'account' }: SettingsVi
             {t.settingsNav.backToLibrary}
           </button>
         </div>
-        <nav className="flex-1 p-2 space-y-0.5">
+        <nav className="flex-1 overflow-y-auto p-2 space-y-0.5">
           {NAV_ITEMS.map(item => (
             <button
               key={item.key}

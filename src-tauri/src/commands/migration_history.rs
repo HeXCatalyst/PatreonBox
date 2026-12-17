@@ -181,6 +181,7 @@ pub fn get_last_migration(app: AppHandle) -> Result<Option<MigrationRecord>, Str
 
 #[tauri::command(async)]
 pub fn clear_migration_history(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let conn = open_db(&app)?;
     // Keep 'running' rows (shouldn't exist post-cleanup, but defensive) so a live
     // migration's record is never silently deleted out from under it.

@@ -223,6 +223,7 @@ fn ensure_search_index_locked(conn: &Connection) -> Result<(), rusqlite::Error> 
 /// existence check 1 + ensure's fast path: existence 1, content-mode 1,
 /// trigger form 3).
 pub fn upgrade_search_index_if_present(app: &AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let conn = open_db(app)?;
     if !posts_fts_exists(&conn) {
         return Ok(());
@@ -236,6 +237,7 @@ pub fn upgrade_search_index_if_present(app: &AppHandle) -> Result<(), String> {
 /// running a global search. Cheap no-op when already current.
 #[tauri::command]
 pub async fn refresh_search_index(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_db(&app)?;
         ensure_search_index(&conn).map_err(|e| e.to_string())
@@ -322,7 +324,8 @@ pub async fn search_posts(app: AppHandle, query: String, limit: Option<i64>) -> 
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_db(&app)?;
 
-        if ensure_search_index(&conn).is_ok() {
+        let permit = super::library::mutate(&app).ok();
+        if permit.is_some() && ensure_search_index(&conn).is_ok() {
             // A malformed MATCH (shouldn't happen after quoting) falls back to LIKE.
             if let Ok(results) = run_fts_query(&conn, &build_fts_match(&q), limit) {
                 return Ok(results);
@@ -1310,6 +1313,7 @@ mod tests {
 /// corrupt index without touching the source `posts` data.
 #[tauri::command]
 pub async fn rebuild_search_index(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     // Rebuilding rewrites the FTS table from every post's content — proportional
     // to the library size, so move it off the main thread.
     tauri::async_runtime::spawn_blocking(move || {

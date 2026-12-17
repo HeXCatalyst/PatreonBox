@@ -264,6 +264,47 @@ export interface Translations {
       patreon_connectivity: string;
     };
   };
+  backup: {
+    title: string;
+    intro: string;
+    privacy: string;
+    backup: string;
+    restore: string;
+    rollback: string;
+    chooseBackup: string;
+    chooseTarget: string;
+    chooseEmpty: string;
+    preferences: string;
+    preview: string;
+    confirm: string;
+    restart: string;
+    restartHint: string;
+    warning: string;
+    source: string;
+    target: string;
+    space: string;
+    local: string;
+    insufficient: string;
+    missing: string;
+    unregistered: string;
+    complete: string;
+    partial: string;
+    readonly: string;
+    prepare: string;
+    inventory: string;
+    records: string;
+    verify: string;
+    copy: string;
+    finish: string;
+    cancelled: string;
+    cancelling: string;
+    close: string;
+    switched: string;
+    error: string;
+    created: string;
+    partialHint: string;
+    counts: string;
+  };
   settingsNav: {
     account: string;
     sync: string;
@@ -755,6 +796,47 @@ const zh: Translations = {
       patreon_connectivity: 'Patreon 连通性',
     },
   },
+  backup: {
+    title: "备份与恢复",
+    intro: "整库备份包含帖子、评论、收藏、同步历史、偏好和原始媒体。请妥善保管整个文件夹，内容未加密。",
+    privacy: "不含账号、登录凭据、代理、缩略图、下载临时文件或临时下载链接。恢复后如需下载，请重新登录并手动同步。",
+    backup: "创建备份",
+    restore: "恢复整库",
+    rollback: "回到恢复前的资料",
+    chooseBackup: "选择备份文件夹",
+    chooseTarget: "选择备份位置",
+    chooseEmpty: "选择空文件夹存放新媒体",
+    preferences: "恢复使用偏好",
+    preview: "检查并预览",
+    confirm: "确认并准备切换",
+    restart: "立即重启并切换",
+    restartHint: "校验完成。请重启一次以打开所选资料库。",
+    warning: "整库切换会保留当前资料供回退。两边的内容不会合并。完成后需重启一次，联网任务需手动开始。",
+    source: "来源",
+    target: "目标",
+    space: "预计需要 / 可用",
+    local: "本机数据库空间",
+    insufficient: "可用空间不足",
+    missing: "原件缺失",
+    unregistered: "未登记的原文件",
+    complete: "备份完成",
+    partial: "备份已保存，部分原件缺失",
+    readonly: "正在备份，可继续只读浏览",
+    prepare: "等待同步、评论和下载安全暂停",
+    inventory: "核对资料和可用空间",
+    records: "处理数据库和偏好",
+    verify: "校验文件",
+    copy: "复制原文件",
+    finish: "正在完成",
+    cancelled: "操作已取消",
+    cancelling: "正在安全停止",
+    close: "关闭",
+    switched: "已切换资料库。可离线浏览，联网任务需手动开始。",
+    error: "操作提示",
+    created: "保存时间",
+    partialHint: "这些文件在备份时已经缺失，恢复后会显示为未下载。",
+    counts: "创作者、帖子、标签、评论、附件、同步记录、原文件",
+  },
   settingsNav: {
     account: '账号',
     sync: '同步偏好',
@@ -1245,6 +1327,47 @@ const en: Translations = {
       system_info: 'System info',
       patreon_connectivity: 'Patreon connectivity',
     },
+  },
+  backup: {
+    title: "Backup and restore",
+    intro: "Each unencrypted folder contains posts, comments, favourites, sync history, preferences and original media. Store the whole folder securely.",
+    privacy: "Accounts, credentials, proxy settings, thumbnails, partial files and temporary download links are excluded. Sign in and sync manually before downloading again.",
+    backup: "Create backup",
+    restore: "Restore library",
+    rollback: "Return to previous library",
+    chooseBackup: "Choose backup folder",
+    chooseTarget: "Choose backup location",
+    chooseEmpty: "Choose empty folder for new media",
+    preferences: "Restore preferences",
+    preview: "Check and preview",
+    confirm: "Confirm and prepare switch",
+    restart: "Restart and switch now",
+    restartHint: "Verified. Restart once to open the selected library.",
+    warning: "Your current library stays available for rollback. Changes are never merged. Restart once to switch, then start online tasks manually.",
+    source: "Source",
+    target: "Destination",
+    space: "Estimated / available",
+    local: "Local database space",
+    insufficient: "Insufficient space",
+    missing: "Missing originals",
+    unregistered: "Unregistered originals",
+    complete: "Backup complete",
+    partial: "Backup saved with missing originals",
+    readonly: "Backup in progress. Browsing is read-only.",
+    prepare: "Waiting for sync, comments and downloads to pause",
+    inventory: "Checking inventory and free space",
+    records: "Processing records and preferences",
+    verify: "Verifying files",
+    copy: "Copying originals",
+    finish: "Finishing",
+    cancelled: "Operation cancelled",
+    cancelling: "Stopping safely",
+    close: "Dismiss",
+    switched: "Library switched. Browse offline and start online tasks manually.",
+    error: "Transfer details",
+    created: "Saved",
+    partialHint: "These originals were missing at backup time and will appear as undownloaded.",
+    counts: "Creators, posts, tags, comments, assets, sync runs, originals",
   },
   settingsNav: {
     account: 'Account',

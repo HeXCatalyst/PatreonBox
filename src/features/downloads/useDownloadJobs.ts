@@ -1,6 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useTauriEvents } from "../library/hooks/useTauriEvents";
+import { useCallback, useMemo, useState } from "react";
+import { mergeJobs, useQueueEvents, type Changes } from "./useQueueEvents";
 import type { DownloadJobStatus, DownloadStatus } from "./downloadSummary";
 
 // Re-exported so existing importers keep working; the canonical definitions live
@@ -60,34 +59,12 @@ export function useDownloadJobs() {
   const [jobs, setJobs] = useState<Record<string, DownloadJob>>({});
   const [paused, setPaused] = useState(false);
 
-  const refresh = useCallback(async () => {
-    try {
-      const state = await invoke<DownloadState>("get_download_state");
-      const map: Record<string, DownloadJob> = {};
-      for (const j of state.jobs) map[j.asset_id] = j;
-      setJobs(map);
-      setPaused(state.paused);
-    } catch (e) {
-      console.error("get_download_state failed", e);
-    }
+  const apply = useCallback((batch: Changes, seed?: DownloadState) => {
+    if (seed || batch.jobs.size) setJobs(previous => mergeJobs(previous, batch, seed));
+    const paused = batch.paused ?? seed?.paused;
+    if (paused !== undefined) setPaused(paused);
   }, []);
-
-  useEffect(() => { refresh(); }, [refresh]);
-
-  useTauriEvents({
-    "download-job-update": (job: DownloadJob) => {
-      setJobs(prev => ({ ...prev, [job.asset_id]: job }));
-    },
-    "download-job-removed": (assetId: string) => {
-      setJobs(prev => {
-        if (!(assetId in prev)) return prev;
-        const next = { ...prev };
-        delete next[assetId];
-        return next;
-      });
-    },
-    "download-paused": (p: boolean) => setPaused(p),
-  });
+  const refresh = useQueueEvents("get_download_state", apply);
 
   const list = useMemo(() => Object.values(jobs), [jobs]);
   // "paused" counts as outstanding work: the file is half-downloaded and still

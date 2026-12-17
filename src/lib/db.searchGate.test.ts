@@ -53,8 +53,8 @@ const mocks = vi.hoisted(() => ({
   invokeImpl: null as null | (() => Promise<unknown>),
 }));
 
-vi.mock("@tauri-apps/plugin-sql", () => ({
-  // db.ts only ever calls Database.get('sqlite:patreonbox.db'); point it at
+vi.mock("./libraryConnection", () => ({
+  // db.ts only ever calls Database.get(); point it at
   // whatever FakeDb the current case installed.
   default: { get: () => mocks.db },
 }));

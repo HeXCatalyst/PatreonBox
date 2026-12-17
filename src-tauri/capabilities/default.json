@@ -22,8 +22,6 @@
         }
       ]
     },
-    "sql:allow-select",
-    "sql:allow-execute",
     "core:window:allow-set-fullscreen",
     "local-library"
   ]

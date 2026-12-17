@@ -36,6 +36,10 @@ impl Default for DownloadAssetTypes {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct AppSettings {
+    // Media grid, favourites, gallery and download monitor. Populated by the
+    // main window at backup time and seeded once on a restored slot.
+    #[serde(default)]
+    pub view_preferences: Option<[Option<u16>;4]>,
     pub default_max_posts: u32,
     pub default_sync_mode: String,   // "normal" | "full"
     pub download_timeout_secs: u32,
@@ -101,6 +105,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         AppSettings {
+            view_preferences: None,
             default_max_posts: 9999,
             default_sync_mode: "normal".to_string(),
             download_timeout_secs: 60,
@@ -185,8 +190,7 @@ pub struct StorageUsage {
 }
 
 pub(super) fn settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app.path().app_data_dir()
-        .map_err(|e| e.to_string())?
+    Ok(super::library::directory(app)
         .join("settings.json"))
 }
 
@@ -296,6 +300,7 @@ pub fn scraper_windows_hidden(app: &AppHandle) -> bool {
 
 #[tauri::command(async)]
 pub fn write_settings(app: AppHandle, mut settings: AppSettings) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     super::image_migration::check_not_migrating(&app)?;
     let state = app.state::<AppSettingsState>();
     state.update_at(&settings_path(&app)?, |current| {
@@ -317,7 +322,7 @@ pub async fn get_storage_usage(app: AppHandle) -> Result<StorageUsage, String> {
     // download_manager.rs). A non-async command would execute this body inline
     // on the main thread (Tauri v2 runs sync commands via `body_blocking`).
     tauri::async_runtime::spawn_blocking(move || {
-        let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let base = super::library::directory(&app);
         let db_bytes = std::fs::metadata(base.join("patreonbox.db"))
             .map(|m| m.len()).unwrap_or(0);
         let images_bytes = dir_size(&super::file_ops::images_dir(&app)?);
@@ -334,6 +339,7 @@ pub fn get_app_version(app: AppHandle) -> String {
 
 #[tauri::command]
 pub async fn clear_all_data(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     // Full-table DELETEs + remove_dir_all over thousands of files would freeze
     // the UI on the main thread. Keep the library locked for the whole operation.
     tauri::async_runtime::spawn_blocking(move || {

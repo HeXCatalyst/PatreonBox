@@ -34,6 +34,8 @@ import { loadSettings } from "../../lib/settings";
 import { DEMO_CREATORS, getDemoPosts, getDemoAssets } from "../../lib/demoData";
 import type { AppSettings } from "../../types/settings";
 import { DEFAULT_SETTINGS } from "../../types/settings";
+import { boot, readOnly } from "../../lib/libraryTransfer";
+import { TransferConsole } from "../settings/sections/BackupSection";
 import { SettingsProvider, useSettings } from "../settings/SettingsContext";
 import { useNotify } from "../notifications/NotificationContext";
 import { ToastStack } from "../notifications/ToastStack";
@@ -42,6 +44,7 @@ import type { NotifyAction } from "../notifications/store";
 import { ResizeDivider } from "./ResizeDivider";
 import type { DatePreset } from "./FilterPanel";
 import { CommentBackfillBanner } from "./CommentBackfillBanner";
+import { createAssetLoader, type PostAssets } from "./postAssets";
 import { createCommentBackfillQueue, runPostSyncTasks } from "./syncTasks";
 import {
   beginSyncProgress,
@@ -417,7 +420,10 @@ export function LibraryView() {
   const [creatorTab, setCreatorTab] = useState<'posts' | 'media'>('posts');
   const [mediaOrder, setMediaOrder] = useState<'desc' | 'asc'>('desc');
   const [selectedPost, setSelectedPost] = useState<Post | null>(null);
-  const [selectedPostAssets, setSelectedPostAssets] = useState<Asset[]>([]);
+  const currentPostId = useRef<string | undefined>(undefined);
+  currentPostId.current = selectedPost?.id;
+  const [assetResult, setAssetResult] = useState<PostAssets | null>(null);
+  const [assetLoader] = useState(() => createAssetLoader(getPostAssets, getDemoAssets, setAssetResult));
   const [searchQuery, setSearchQuery] = useState("");
   // The search box debounces inside PostList, where the input actually lives,
   // so this only ever receives a settled term — typing no longer re-renders the
@@ -456,6 +462,8 @@ export function LibraryView() {
   const [imagesDoneCount, setImagesDoneCount] = useState(0);
   const [imageFailedCount, setImageFailedCount] = useState(0);
   const isImagesPausedRef = useRef(false);
+  const selectedPostAssets = assetResult && assetResult.postId === selectedPost?.id && assetResult.demo === demoMode
+    ? assetResult.rows : [];
   const demoModeInitialRender = useRef(true);
   // Always mirrors the current demoMode value, so async load functions can
   // re-check it after an await resolves — a plain closure over `demoMode`
@@ -502,7 +510,7 @@ export function LibraryView() {
         } else {
           await loadCreators();
           const account = await invoke('get_account_info');
-          if (account === null) {
+          if (account === null && !boot.restored && !boot.switching) {
             setView('settings');
           }
         }
@@ -640,11 +648,12 @@ export function LibraryView() {
 
   useEffect(() => {
     if (selectedPost) {
-      loadAssets(selectedPost.id);
+      void loadAssets(selectedPost.id);
     } else {
-      setSelectedPostAssets([]);
+      setAssetResult(null);
     }
-  }, [selectedPost]);
+    return assetLoader.invalidate;
+  }, [assetLoader, selectedPost, demoMode]);
 
   // When the download queue drains, refresh the open post's assets so freshly
   // downloaded images/videos flip from "Not downloaded" to playable/viewable
@@ -674,7 +683,7 @@ export function LibraryView() {
   // selection or a running image download changes, which is what lets the
   // memoized sidebar rows skip.
   const handleDeleteCreator = useCallback(async (id: string) => {
-    if (demoMode) return;
+    if (demoMode || readOnly()) return;
     try {
       // Cancel any in-flight image download for this creator before deleting.
       if (syncingImagesCreatorId === id) {
@@ -719,7 +728,7 @@ export function LibraryView() {
   };
 
   const handleClearData = async () => {
-    if (demoMode || !selectedCreatorId || clearingCreatorId) return;
+    if (readOnly() || demoMode || !selectedCreatorId || clearingCreatorId) return;
     setClearingCreatorId(selectedCreatorId);
     try {
       await invoke("clear_creator_data", { creatorId: selectedCreatorId });
@@ -738,7 +747,7 @@ export function LibraryView() {
 
   // handleSyncImages must be defined before handleSyncPosts (Full mode auto-trigger)
   const handleSyncImages = async (enabledTypes?: string[]) => {
-    if (demoMode || !selectedCreatorId || migratingImages) return;
+    if (readOnly() || demoMode || !selectedCreatorId || migratingImages) return;
     // Enqueue into the global download manager; progress shows on the Downloads page.
     try {
       await invoke<number>('start_downloads', {
@@ -801,7 +810,7 @@ export function LibraryView() {
    * so it should be a deliberate choice.
    */
   const backfillAllComments = async () => {
-    if (demoMode) return;
+    if (readOnly() || demoMode) return;
     try {
       const result = await commentBackfills.enqueue(() => demoModeRef.current
         ? Promise.resolve([])
@@ -824,14 +833,14 @@ export function LibraryView() {
       });
     } finally {
       // Reflect newly-cached comments in whatever post is open.
-      if (selectedPost) loadAssets(selectedPost.id);
+      if (currentPostId.current) void loadAssets(currentPostId.current);
     }
   };
 
   // Resume keeps the checkpoint's progress, mode and cursor. Only a fresh
   // sync reads the UI's incremental toggle.
   const runSyncPosts = async (checkpoint: SyncCheckpoint | null) => {
-    if (demoMode || !selectedCreatorId || postSyncInFlightRef.current) return;
+    if (readOnly() || demoMode || !selectedCreatorId || postSyncInFlightRef.current) return;
     const creator = creators.find(c => c.id === selectedCreatorId);
     if (!creator?.profile_url) return;
 
@@ -958,7 +967,7 @@ export function LibraryView() {
   }, []);
 
   const handleToggleStar = async (post: Post, newStarred: boolean) => {
-    if (demoMode) return;
+    if (readOnly() || demoMode) return;
     try {
       await toggleStarPost(post.id, newStarred);
     } catch (e) {
@@ -979,7 +988,7 @@ export function LibraryView() {
   };
 
   const handleSyncSubscriptions = useCallback(async () => {
-    if (demoMode) return;
+    if (readOnly() || demoMode) return;
     if (syncingSubscriptions) return;
     setSyncingSubscriptions(true);
     setSubscriptionSyncStatus(t.sidebar.statusScraping);
@@ -1045,14 +1054,8 @@ export function LibraryView() {
     setPostsTotal(total);
   }
 
-  async function loadAssets(postId: string) {
-    if (demoModeRef.current) {
-      setSelectedPostAssets(getDemoAssets(postId));
-      return;
-    }
-    const data = await getPostAssets(postId);
-    if (demoModeRef.current) return;
-    setSelectedPostAssets(data);
+  function loadAssets(postId: string) {
+    if (currentPostId.current === postId) return assetLoader.load(postId, demoModeRef.current);
   }
 
   // Opening a post resolves it by id instead of searching a loaded array: the
@@ -1172,6 +1175,7 @@ export function LibraryView() {
   return (
     <SettingsProvider initial={initialSettings}>
       <div className="flex flex-col h-screen bg-background text-foreground overflow-hidden">
+        <TransferConsole />
         <PerfHudGate />
         {/* Inside SettingsProvider so these read the live language, unlike the
             notification text raised above, which is fixed at load time. */}

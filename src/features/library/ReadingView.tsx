@@ -20,7 +20,12 @@ interface ReadingViewProps {
   onToggleStar?: (post: Post, newStarred: boolean) => void;
 }
 
-export function ReadingView({ post, assets, onToggleStar }: ReadingViewProps) {
+export function ReadingView(props: ReadingViewProps) {
+  return <PostReader key={props.post?.id} {...props} />;
+}
+
+function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
+  if (assets.length && assets[0].post_id !== post?.id) assets = [];
   const t = useTranslation();
   const imagesDir = useImagesDir();
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);

@@ -315,6 +315,7 @@ pub async fn ensure_thumbnail(app: AppHandle, local_path: String) -> Result<Opti
     // 主线程上跑：MediaView 懒回退每张图触发一次，逐张冻结 UI。挪到 blocking
     // 线程（与下载完成时的主动生成同一模式，见 download_manager.rs 的 spawn_blocking）。
     tauri::async_runtime::spawn_blocking(move || {
+        let _writer = super::library::mutate(&app)?;
         let images_root = images_dir(&app)?;
         let thumb = thumb_path(&images_root, &local_path)
             .ok_or_else(|| format!("无法派生缩略图路径: {}", local_path))?;
@@ -403,6 +404,7 @@ pub fn backfill_thumbnails(app: AppHandle) -> Result<(), String> {
                 let mut done = 0usize;
                 let mut failed = 0usize;
                 for (id, local_path) in &rows {
+                    let _writer = tauri::async_runtime::block_on(super::library::checkpoint(&app2));
                     if let Some(thumb) = thumb_path(&images_root, local_path) {
                         if thumb.exists() { done += 1; continue; }
                         let rel = local_path.strip_prefix("images/").unwrap_or(local_path.as_str());
@@ -436,6 +438,7 @@ pub fn backfill_thumbnails(app: AppHandle) -> Result<(), String> {
                 let failed = &failed;
                 let last_emit_done = &last_emit_done;
                 s.spawn(move |_| {
+                    let _writer = tauri::async_runtime::block_on(super::library::checkpoint(app2));
                     if let Some(thumb) = thumb_path(images_root, local_path) {
                         if !thumb.exists() {
                             let rel = local_path.strip_prefix("images/").unwrap_or(local_path.as_str());

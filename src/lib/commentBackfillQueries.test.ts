@@ -3,9 +3,9 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 
 const bridge = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock('@tauri-apps/plugin-sql', () => ({ default: { get: bridge.get } }));
+vi.mock('./libraryConnection', () => ({ default: { get: bridge.get } }));
 
-describe('comment backfill selection with real SQLite', () => {
+describe('library queries with real SQLite', () => {
   let sqlite: DatabaseSync;
   let db: typeof import('./db');
 
@@ -60,5 +60,28 @@ describe('comment backfill selection with real SQLite', () => {
     sqlite.exec("UPDATE posts SET comments_fetched_at='test-success' WHERE id='101'");
     expect(await db.getPostIdsForComments('c1')).toEqual([]);
     expect(await db.getAllPostIdsMissingComments()).toEqual([]);
+  });
+  it('pages a filtered wall deterministically across ties and counts the whole timeline', async () => {
+    post('1');
+    sqlite.exec(`
+      ALTER TABLE assets ADD COLUMN downloaded_at TEXT;
+      ALTER TABLE assets ADD COLUMN download_error TEXT;
+      ALTER TABLE assets ADD COLUMN download_error_kind TEXT;
+      ALTER TABLE assets ADD COLUMN favorited_at TEXT;
+      UPDATE posts SET published_at='2025-10-10';
+    `);
+    const insert = sqlite.prepare(`INSERT INTO assets
+      (id,post_id,local_path,file_name,media_type,created_at,updated_at,downloaded_at)
+      VALUES (?,'1','images/example',?,'audio','test','test',?)`);
+    for (let i = 500; i >= 0; --i) insert.run(String(i), 'a.JPG', 'test');
+    insert.run('x', 'a.pdf', 'test');
+    insert.run('y', 'b.jpg', null);
+    insert.run('z', 'd.avi', 'test');
+    const timeline = await db.getMediaTimeline('c1', 'desc', ['image']);
+    expect(timeline).toEqual([{ month: '2025-10', count: 501 }]);
+    const pages = await Promise.all([0, 200, 400].map(offset => db.getCreatorMedia('c1', 'desc', ['image'], offset)));
+    expect(pages.map(rows => rows.length)).toEqual([200, 200, 101]);
+    expect(new Set(pages.flat().map(row => row.id)).size).toBe(501);
+    expect((await db.getCreatorMedia('c1','asc',['video'],0)).map(row => row.id)).toEqual(['z']);
   });
 });

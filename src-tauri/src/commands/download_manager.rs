@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::Write;
+use tokio::io::AsyncWriteExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -195,6 +195,12 @@ fn remove_partial(dest: &std::path::Path) {
     let _ = std::fs::remove_file(part_path(dest));
 }
 
+fn emit_batch(app: &AppHandle, jobs: &[DownloadJob]) {
+    for batch in jobs.chunks(512) {
+        let _ = app.emit("download-jobs-update", batch);
+    }
+}
+
 fn emit_job(app: &AppHandle, job: &DownloadJob) {
     let _ = app.emit("download-job-update", job);
 }
@@ -273,6 +279,7 @@ pub async fn start_downloads(
     enabled_types: Option<Vec<String>>,
     max_posts: Option<u32>,
 ) -> Result<usize, String> {
+    let _permit = super::library::mutate(&app)?;
     // The public shape stays a count (the frontend reads it in several places);
     // the ids are what a caller that cleared failure records first needs, to see
     // exactly which assets it must put back.
@@ -296,108 +303,114 @@ async fn start_downloads_inner(
     max_posts: Option<u32>,
 ) -> Result<Vec<String>, String> {
     super::image_migration::check_not_migrating(&app)?;
-    // Collect the assets to enqueue synchronously (rusqlite is !Send).
+    // Query and validate paths off the async worker before taking the queue lock.
     struct Row { id: String, creator_id: String, source_url: String, local_path: String, file_name: String }
-    let rows: Vec<Row> = {
-        let conn = open_db(&app)?;
-        // An explicit whole-creator download is a deliberate user action, so also
-        // re-attempt assets that previously errored (e.g. attachments/videos that
-        // 403'd before auth cookies were wired up). Clear their error flag so the
-        // SELECT below re-enqueues them instead of skipping on `download_error IS NULL`.
-        //
-        // Permanent failures are deliberately left alone. download_streaming
-        // already decides which HTTP codes can't recover (401/403/404/410 — an
-        // expired signed CDN link, a deleted file) and records that verdict as
-        // download_error_kind; clearing it too would throw that work away and
-        // re-queue hundreds of guaranteed-to-fail requests on every click, each
-        // one paying the full request + pacing delay while pushing genuinely new
-        // assets to the back of the queue. Re-syncing the creator's posts mints
-        // fresh signed URLs; `retry_download` / `retry_all_failed` are the
-        // escape hatch once that's happened, since those target failed rows
-        // explicitly and clear the kind regardless of its value. NULL kind =
-        // recorded before this column existed, so those keep the old
-        // retry-everything behaviour.
-        if let Some(cid) = &creator_id {
-            let _ = conn.execute(
-                "UPDATE assets SET download_error = NULL, download_error_kind = NULL
-                 WHERE downloaded_at IS NULL AND download_error IS NOT NULL
-                   AND (download_error_kind IS NULL OR download_error_kind <> 'permanent')
-                   AND post_id IN (SELECT id FROM posts WHERE creator_id = ?1)",
-                rusqlite::params![cid],
+    let handle = app.clone();
+    let (root, planned) = tauri::async_runtime::spawn_blocking(move || {
+        let app = handle;
+        let rows: Vec<Row> = {
+            let conn = open_db(&app)?;
+            // An explicit whole-creator download is a deliberate user action, so also
+            // re-attempt assets that previously errored (e.g. attachments/videos that
+            // 403'd before auth cookies were wired up). Clear their error flag so the
+            // SELECT below re-enqueues them instead of skipping on `download_error IS NULL`.
+            //
+            // Permanent failures are deliberately left alone. download_streaming
+            // already decides which HTTP codes can't recover (401/403/404/410 — an
+            // expired signed CDN link, a deleted file) and records that verdict as
+            // download_error_kind; clearing it too would throw that work away and
+            // re-queue hundreds of guaranteed-to-fail requests on every click, each
+            // one paying the full request + pacing delay while pushing genuinely new
+            // assets to the back of the queue. Re-syncing the creator's posts mints
+            // fresh signed URLs; `retry_download` / `retry_all_failed` are the
+            // escape hatch once that's happened, since those target failed rows
+            // explicitly and clear the kind regardless of its value. NULL kind =
+            // recorded before this column existed, so those keep the old
+            // retry-everything behaviour.
+            if let Some(cid) = &creator_id {
+                let _ = conn.execute(
+                    "UPDATE assets SET download_error = NULL, download_error_kind = NULL
+                     WHERE downloaded_at IS NULL AND download_error IS NOT NULL AND source_url IS NOT NULL
+                       AND (download_error_kind IS NULL OR download_error_kind <> 'permanent')
+                       AND post_id IN (SELECT id FROM posts WHERE creator_id = ?1)",
+                    rusqlite::params![cid],
+                );
+            }
+            let type_filter = match &enabled_types {
+                Some(types) if !types.is_empty() => {
+                    let ph: Vec<String> = types.iter().enumerate().map(|(i, _)| format!("?{}", i + 2)).collect();
+                    format!("AND (a.media_type IN ({}) OR a.media_type IS NULL)", ph.join(", "))
+                }
+                _ => String::new(),
+            };
+            let (scope, first_param): (&str, rusqlite::types::Value) = if let Some(cid) = &creator_id {
+                ("p.creator_id = ?1", rusqlite::types::Value::Text(cid.clone()))
+            } else if let Some(ids) = &asset_ids {
+                // handled below via IN clause; use a dummy first param slot
+                let _ = ids;
+                ("1 = ?1", rusqlite::types::Value::Integer(1))
+            } else {
+                ("1 = ?1", rusqlite::types::Value::Integer(1))
+            };
+            let id_filter = match &asset_ids {
+                Some(ids) if !ids.is_empty() => {
+                    let base = 2 + enabled_types.as_ref().map(|t| t.len()).unwrap_or(0);
+                    let ph: Vec<String> = ids.iter().enumerate().map(|(i, _)| format!("?{}", base + i)).collect();
+                    format!("AND a.id IN ({})", ph.join(", "))
+                }
+                _ => String::new(),
+            };
+            // Scope a whole-creator download to its newest N posts (published_at is
+            // an ISO 8601 string, so lexical DESC == chronological). N is a validated
+            // u32, safe to inline; the subquery reuses ?1 (the creator id).
+            let post_limit_filter = match (&creator_id, max_posts) {
+                (Some(_), Some(n)) if n > 0 => format!(
+                    "AND p.id IN (SELECT id FROM posts WHERE creator_id = ?1 ORDER BY published_at DESC LIMIT {n})"
+                ),
+                _ => String::new(),
+            };
+            let sql = format!(
+                "SELECT a.id, p.creator_id, a.source_url, a.local_path, a.file_name
+                 FROM assets a JOIN posts p ON a.post_id = p.id
+                 WHERE {scope}
+                   AND a.downloaded_at IS NULL AND a.download_error IS NULL
+                   AND a.source_url IS NOT NULL
+                   {type_filter} {id_filter} {post_limit_filter}
+                 ORDER BY a.created_at ASC"
             );
-        }
-        let type_filter = match &enabled_types {
-            Some(types) if !types.is_empty() => {
-                let ph: Vec<String> = types.iter().enumerate().map(|(i, _)| format!("?{}", i + 2)).collect();
-                format!("AND (a.media_type IN ({}) OR a.media_type IS NULL)", ph.join(", "))
+            let mut params: Vec<rusqlite::types::Value> = vec![first_param];
+            if let Some(types) = &enabled_types {
+                params.extend(types.iter().map(|t| rusqlite::types::Value::Text(t.clone())));
             }
-            _ => String::new(),
-        };
-        let (scope, first_param): (&str, rusqlite::types::Value) = if let Some(cid) = &creator_id {
-            ("p.creator_id = ?1", rusqlite::types::Value::Text(cid.clone()))
-        } else if let Some(ids) = &asset_ids {
-            // handled below via IN clause; use a dummy first param slot
-            let _ = ids;
-            ("1 = ?1", rusqlite::types::Value::Integer(1))
-        } else {
-            ("1 = ?1", rusqlite::types::Value::Integer(1))
-        };
-        let id_filter = match &asset_ids {
-            Some(ids) if !ids.is_empty() => {
-                let base = 2 + enabled_types.as_ref().map(|t| t.len()).unwrap_or(0);
-                let ph: Vec<String> = ids.iter().enumerate().map(|(i, _)| format!("?{}", base + i)).collect();
-                format!("AND a.id IN ({})", ph.join(", "))
+            if let Some(ids) = &asset_ids {
+                params.extend(ids.iter().map(|i| rusqlite::types::Value::Text(i.clone())));
             }
-            _ => String::new(),
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let mapped = stmt.query_map(rusqlite::params_from_iter(params), |r| {
+                Ok(Row { id: r.get(0)?, creator_id: r.get(1)?, source_url: r.get(2)?, local_path: r.get(3)?, file_name: r.get(4)? })
+            }).map_err(|e| e.to_string())?;
+            mapped.filter_map(|r| r.ok()).collect()
         };
-        // Scope a whole-creator download to its newest N posts (published_at is
-        // an ISO 8601 string, so lexical DESC == chronological). N is a validated
-        // u32, safe to inline; the subquery reuses ?1 (the creator id).
-        let post_limit_filter = match (&creator_id, max_posts) {
-            (Some(_), Some(n)) if n > 0 => format!(
-                "AND p.id IN (SELECT id FROM posts WHERE creator_id = ?1 ORDER BY published_at DESC LIMIT {n})"
-            ),
-            _ => String::new(),
-        };
-        let sql = format!(
-            "SELECT a.id, p.creator_id, a.source_url, a.local_path, a.file_name
-             FROM assets a JOIN posts p ON a.post_id = p.id
-             WHERE {scope}
-               AND a.downloaded_at IS NULL AND a.download_error IS NULL
-               AND a.source_url IS NOT NULL
-               {type_filter} {id_filter} {post_limit_filter}
-             ORDER BY a.created_at ASC"
-        );
-        let mut params: Vec<rusqlite::types::Value> = vec![first_param];
-        if let Some(types) = &enabled_types {
-            params.extend(types.iter().map(|t| rusqlite::types::Value::Text(t.clone())));
-        }
-        if let Some(ids) = &asset_ids {
-            params.extend(ids.iter().map(|i| rusqlite::types::Value::Text(i.clone())));
-        }
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let mapped = stmt.query_map(rusqlite::params_from_iter(params), |r| {
-            Ok(Row { id: r.get(0)?, creator_id: r.get(1)?, source_url: r.get(2)?, local_path: r.get(3)?, file_name: r.get(4)? })
-        }).map_err(|e| e.to_string())?;
-        mapped.filter_map(|r| r.ok()).collect()
-    };
 
-    let root = super::file_ops::images_dir(&app)?;
-    let planned = rows.into_iter().map(|row| {
-        let rel = row.local_path.strip_prefix("images/").unwrap_or(&row.local_path);
-        let dest = super::file_ops::checked_media_path(&root, rel)?;
-        Ok::<_, String>((row, dest))
-    }).collect::<Result<Vec<_>, _>>()?;
+        let root = super::file_ops::images_dir(&app)?;
+        let planned = rows.into_iter().map(|row| {
+            let rel = row.local_path.strip_prefix("images/").unwrap_or(&row.local_path);
+            let dest = super::file_ops::checked_media_path(&root, rel)?;
+            Ok::<_, String>((row, dest))
+        }).collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, String>((root, planned))
+    }).await.map_err(|e| e.to_string())??;
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
     let mut added: Vec<String> = Vec::new();
     {
         let mut m = mgr_arc.lock().await;
         super::image_migration::check_not_migrating(&app)?;
         if root != super::file_ops::images_dir(&app)? { return Err("Images directory changed".into()); }
+        let mut batch = Vec::new();
         for (row, dest) in planned {
             // Skip assets already tracked as queued/downloading.
             if let Some(e) = m.entries.get(&row.id) {
-                if e.job.status == "queued" || e.job.status == "downloading" { continue; }
+                if matches!(e.job.status.as_str(), "queued" | "downloading" | "paused" | "cancelled") { continue; }
             }
             let job = DownloadJob {
                 asset_id: row.id.clone(),
@@ -410,16 +423,15 @@ async fn start_downloads_inner(
                 error_kind: None,
             };
             if !m.entries.contains_key(&row.id) { m.order.push(row.id.clone()); }
-            // A .part left over from a previous run belongs to a URL that may
-            // since have expired and been re-minted, so it can't be resumed onto
-            // safely — bin it and start clean.
-            remove_partial(&dest);
+            // A fresh job always opens its partial file with truncate. No
+            // per-file filesystem calls while holding the queue mutex.
             m.entries.insert(row.id.clone(), JobEntry {
                 job: job.clone(), source_url: row.source_url, dest, attempts: 0, resume_from: 0,
             });
-            emit_job(&app, &job);
+            batch.push(job);
             added.push(row.id.clone());
         }
+        emit_batch(&app, &batch);
         ensure_supervisor(&app, &mgr_arc, &mut m);
     }
     Ok(added)
@@ -450,6 +462,7 @@ pub async fn get_download_summary(app: AppHandle) -> DownloadSummaryState {
 
 #[tauri::command]
 pub async fn pause_downloads(app: AppHandle) {
+    let Ok(_permit) = super::library::mutate(&app) else { return };
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
     let mut m = mgr_arc.lock().await;
     m.paused = true;
@@ -460,21 +473,42 @@ pub async fn pause_downloads(app: AppHandle) {
 
 #[tauri::command]
 pub async fn resume_downloads(app: AppHandle) {
+    let Ok(_permit) = super::library::mutate(&app) else { return };
+    resume_after_library(app).await;
+}
+
+pub(super) async fn pause_for_library(app: &AppHandle) -> bool {
+    let state = app.state::<DownloadManagerState>();
+    let mut m = state.0.lock().await;
+    if m.paused { return false; }
+    m.paused = true;
+    let _ = app.emit("download-paused", true);
+    true
+}
+
+pub(super) async fn drained(app: &AppHandle) -> bool {
+    let state = app.state::<DownloadManagerState>();
+    let m = state.0.lock().await;
+    m.active == 0 && m.registering.is_empty()
+}
+
+pub(super) async fn resume_after_library(app: AppHandle) {
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
     let mut m = mgr_arc.lock().await;
     m.paused = false;
     // Workers that stopped mid-stream parked themselves as "paused". Put them
     // back in the queue so the supervisor picks them up; each keeps its
     // resume_from, so it continues rather than restarting.
-    let ids: Vec<String> = m.order.clone();
-    for id in ids {
+    let mut batch = Vec::new();
+    for id in m.order.clone() {
         if let Some(e) = m.entries.get_mut(&id) {
             if e.job.status == "paused" {
                 e.job.status = "queued".into();
-                emit_job(&app, &e.job);
+                batch.push(e.job.clone());
             }
         }
     }
+    emit_batch(&app, &batch);
     let _ = app.emit("download-paused", false);
     ensure_supervisor(&app, &mgr_arc, &mut m);
 }
@@ -483,6 +517,7 @@ pub async fn resume_downloads(app: AppHandle) {
 /// (its file is fine); it simply won't be retried. Queued/failed/done are dropped.
 #[tauri::command]
 pub async fn cancel_download(app: AppHandle, asset_id: String) {
+    let Ok(_permit) = super::library::mutate(&app) else { return };
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
     let mut m = mgr_arc.lock().await;
     let downloading = m.entries.get(&asset_id).map(|e| e.job.status == "downloading").unwrap_or(false);
@@ -851,6 +886,7 @@ fn with_restore_note(message: String, count: usize, restore_note: Option<String>
 /// work for bytes we already have.
 #[tauri::command]
 pub async fn retry_download(app: AppHandle, asset_id: String) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let lock = app.state::<super::ImageMigrationLock>();
     let _guard = lock.shared()?;
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
@@ -1121,6 +1157,7 @@ fn read_asset_failure(app: &AppHandle, asset_id: &str) -> (Option<String>, Optio
 /// the number.
 #[tauri::command]
 pub async fn retry_all_failed(app: AppHandle, creator_id: Option<String>) -> Result<RetryAllOutcome, String> {
+    let _permit = super::library::mutate(&app)?;
     let lock = app.state::<super::ImageMigrationLock>();
     let _guard = lock.shared()?;
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
@@ -1148,6 +1185,7 @@ pub async fn retry_all_failed(app: AppHandle, creator_id: Option<String>) -> Res
 /// discards the result instead of requeuing. Completed rows are left for history.
 #[tauri::command]
 pub async fn cancel_all_downloads(app: AppHandle) {
+    let Ok(_permit) = super::library::mutate(&app) else { return };
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
     let mut m = mgr_arc.lock().await;
     // Flag the in-flight ones first; they can only be dropped by their own
@@ -1177,6 +1215,7 @@ pub async fn cancel_all_downloads(app: AppHandle) {
 /// Drop the finished-job rows from the in-memory list (files are untouched).
 #[tauri::command]
 pub async fn clear_completed_downloads(app: AppHandle) {
+    let Ok(_permit) = super::library::mutate(&app) else { return };
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
     let mut m = mgr_arc.lock().await;
     let done: Vec<String> = m.order.iter()
@@ -1401,6 +1440,36 @@ async fn settle_failed_attempt(
     outcome: DlOutcome,
     retries: u32,
 ) {
+    // Keep the worker counted as active until the write returns, but do
+    // not serialize queue actions behind a busy SQLite connection.
+    let terminal = match &outcome {
+        DlOutcome::Gone(message) => Some((message.clone(), error_kind::PERMANENT)),
+        DlOutcome::LocalError(message) => Some((message.clone(), error_kind::TRANSIENT)),
+        DlOutcome::Transient(message) => {
+            let m = mgr_arc.lock().await;
+            m.entries.get(asset_id).filter(|e| e.attempts >= retries)
+                .map(|_| (message.clone(), error_kind::TRANSIENT))
+        }
+        _ => None,
+    };
+    if let Some((message, kind)) = terminal {
+        let handle = app.clone();
+        let id = asset_id.to_owned();
+        let file = dest.to_owned();
+        let cancelled = mgr_arc.lock().await.entries.get(asset_id)
+            .is_none_or(|e| e.job.status == "cancelled");
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            remove_partial(&file);
+            if !cancelled {
+                if let Ok(conn) = open_db(&handle) {
+                    let _ = conn.execute(
+                        "UPDATE assets SET download_error=?1, download_error_kind=?2 WHERE id=?3 AND downloaded_at IS NULL",
+                        rusqlite::params![message, kind, id],
+                    );
+                }
+            }
+        }).await;
+    }
     let mut m = mgr_arc.lock().await;
     m.active = m.active.saturating_sub(1);
     // If the user cancelled this job mid-flight, drop it and its partial bytes.
@@ -1428,9 +1497,10 @@ async fn settle_failed_attempt(
         // Paused mid-stream. Hold the job and the bytes it already has so
         // resuming picks up where it stopped.
         DlOutcome::Paused(bytes) => {
+            let status = if m.paused { "paused" } else { "queued" };
             if let Some(e) = m.entries.get_mut(asset_id) {
                 e.resume_from = bytes;
-                e.job.status = "paused".into();
+                e.job.status = status.into();
                 e.job.bytes_done = bytes;
                 e.job.error = None;
                 e.job.error_kind = None;
@@ -1453,7 +1523,6 @@ async fn settle_failed_attempt(
                 }
             }
             if !requeued {
-                remove_partial(dest);
                 fail_job(app, &mut m, asset_id, msg, error_kind::TRANSIENT);
             }
         }
@@ -1461,14 +1530,12 @@ async fn settle_failed_attempt(
         // partial file goes, since a write/flush failure means we can't vouch
         // for what actually landed.
         DlOutcome::LocalError(msg) => {
-            remove_partial(dest);
             fail_job(app, &mut m, asset_id, msg, error_kind::TRANSIENT);
         }
         // The URL itself is dead; don't auto-retry it ever again. Its partial
         // bytes are useless too — a re-synced URL is a different signed link and
         // resuming onto it could splice two different responses together.
         DlOutcome::Gone(msg) => {
-            remove_partial(dest);
             fail_job(app, &mut m, asset_id, msg, error_kind::PERMANENT);
         }
     }
@@ -1478,12 +1545,6 @@ async fn settle_failed_attempt(
 /// (expired/forbidden/deleted URL) and "transient" otherwise — start_downloads
 /// uses it to decide which failures are worth re-queueing.
 fn fail_job(app: &AppHandle, m: &mut DownloadManager, asset_id: &str, msg: String, kind: &str) {
-    if let Ok(conn) = open_db(app) {
-        let _ = conn.execute(
-            "UPDATE assets SET download_error = ?1, download_error_kind = ?2 WHERE id = ?3",
-            rusqlite::params![msg, kind, asset_id],
-        );
-    }
     if let Some(job) = mark_job_failed(m, asset_id, &msg, kind) {
         emit_job(app, &job);
     }
@@ -1615,6 +1676,9 @@ where
 trait CompletionEffects: Send + Sync {
     fn emit_job(&self, job: &DownloadJob);
     fn emit_removed(&self, asset_id: &str);
+    fn emit_removed_batch(&self, ids: &[String]) {
+        for id in ids { self.emit_removed(id); }
+    }
     fn schedule_thumbnail(&self, dest: &std::path::Path);
 }
 
@@ -1624,6 +1688,9 @@ struct AppEffects<'a>(&'a AppHandle);
 impl CompletionEffects for AppEffects<'_> {
     fn emit_job(&self, job: &DownloadJob) { emit_job(self.0, job); }
     fn emit_removed(&self, asset_id: &str) { let _ = self.0.emit("download-job-removed", asset_id); }
+    fn emit_removed_batch(&self, ids: &[String]) {
+        for batch in ids.chunks(512) { let _ = self.0.emit("download-jobs-removed", batch); }
+    }
     fn schedule_thumbnail(&self, dest: &std::path::Path) { schedule_thumbnail(self.0, dest); }
 }
 
@@ -1694,8 +1761,8 @@ fn drop_jobs(m: &mut DownloadManager, ids: &[String], effects: &dyn CompletionEf
     m.order.retain(|id| !doomed.contains(id.as_str()));
     for id in ids {
         m.entries.remove(id);
-        effects.emit_removed(id);
     }
+    effects.emit_removed_batch(ids);
 }
 
 /// Complete a saved file: register the asset in the library, then decide what
@@ -1784,30 +1851,13 @@ where
 /// registration — a thumbnail for an asset the media wall cannot list would show
 /// a picture the library doesn't know it has.
 fn schedule_thumbnail(app: &AppHandle, dest: &std::path::Path) {
-    let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-    if !super::thumbnails::is_image_filename(&file_name) { return; }
+    let Ok(root) = super::file_ops::images_dir(app) else { return };
+    let Ok(rel) = dest.strip_prefix(root) else { return };
+    let local_path = format!("images/{}", rel.to_string_lossy());
     let app = app.clone();
-    let dest = dest.to_path_buf();
-    tauri::async_runtime::spawn_blocking(move || {
-        let images_root = match super::file_ops::images_dir(&app) {
-            Ok(p) => p,
-            Err(e) => { eprintln!("WARN: 缩略图生成 images_dir: {}", e); return; }
-        };
-        // 重建 DB 存的 local_path 风格字符串。
-        // dest 形如 images_dir/{creator}/high_res/{file}；需要
-        // "images/{creator}/high_res/{file}" 形式给 thumb_path。
-        let rel = match dest.strip_prefix(&images_root) {
-            Ok(r) => r.to_string_lossy().to_string(),
-            Err(_) => return,
-        };
-        let local_path = format!("images/{}", rel);
-        if let Some(thumb) = super::thumbnails::thumb_path(&images_root, &local_path) {
-            if !thumb.exists() {
-                if let Err(e) = super::thumbnails::generate_thumb(&dest, &thumb) {
-                    eprintln!("WARN: 主动缩略图生成 {}: {}", local_path, e);
-                }
-            }
-        }
+    tauri::async_runtime::spawn(async move {
+        // Share the same deduplication and four decode permits as lazy loads.
+        let _ = super::thumbnails::ensure_thumbnail(app, local_path).await;
     });
 }
 
@@ -1982,9 +2032,9 @@ async fn download_streaming(
     }
 
     let file_result = if resuming {
-        std::fs::OpenOptions::new().append(true).open(&tmp)
+        tokio::fs::OpenOptions::new().append(true).open(&tmp).await
     } else {
-        std::fs::File::create(&tmp)
+        tokio::fs::File::create(&tmp).await
     };
     let mut file = match file_result {
         Ok(f) => f,
@@ -1996,7 +2046,7 @@ async fn download_streaming(
     loop {
         match resp.chunk().await {
             Ok(Some(chunk)) => {
-                if let Err(e) = file.write_all(&chunk) {
+                if let Err(e) = file.write_all(&chunk).await {
                     let _ = std::fs::remove_file(&tmp);
                     return DlOutcome::LocalError(format!("write: {}", e));
                 }
@@ -2016,11 +2066,12 @@ async fn download_streaming(
                     // from starting new jobs, and whatever was already in flight
                     // ran to completion.
                     if m.paused {
-                        let _ = file.flush();
-                        drop(file);
+
                         if let Some(e) = m.entries.get_mut(asset_id) {
                             e.job.bytes_done = downloaded;
                         }
+                        drop(m);
+                        if let Err(e) = file.flush().await { return DlOutcome::LocalError(format!("flush: {e}")); }
                         return DlOutcome::Paused(downloaded);
                     }
                     if let Some(e) = m.entries.get_mut(asset_id) {
@@ -2032,11 +2083,14 @@ async fn download_streaming(
             Ok(None) => break,
             // Keep the partial bytes: everything written so far is intact, so a
             // retry can resume rather than start over.
-            Err(e) => return DlOutcome::Transient(format!("stream: {}", e)),
+            Err(e) => {
+                if let Err(err) = file.flush().await { return DlOutcome::LocalError(format!("flush: {err}")); }
+                return DlOutcome::Transient(format!("stream: {}", e));
+            }
         }
     }
 
-    if let Err(e) = file.flush() {
+    if let Err(e) = file.flush().await {
         let _ = std::fs::remove_file(&tmp);
         return DlOutcome::LocalError(format!("flush: {}", e));
     }

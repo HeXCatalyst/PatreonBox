@@ -27,7 +27,7 @@ import {
  */
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), invoke: vi.fn() }));
-vi.mock("@tauri-apps/plugin-sql", () => ({ default: { get: mocks.get } }));
+vi.mock("./libraryConnection", () => ({ default: { get: mocks.get } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 let sqlite: DatabaseSync;

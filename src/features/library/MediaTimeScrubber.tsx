@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ChevronsUp, ChevronsDown } from "lucide-react";
-import { Asset } from "../../types/db";
+import type { MediaMonth } from "../../lib/db";
 import { useSettings } from "../settings/SettingsContext";
 import { useTranslation } from "../../lib/i18n";
 
 interface MediaTimeScrubberProps {
-  media: Asset[];                          // date-descending; each carries published_at
+  timeline: MediaMonth[];
+  topAssetDate?: string | null;
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollTop: number;                       // parent's live scrollTop → drives pill
   rowH: number;                            // one grid row's height in px
@@ -31,7 +32,7 @@ interface MonthMark { y: number; m: number; startIdx: number; }
  * post date, not the download time.
  */
 export function MediaTimeScrubber({
-  media, scrollRef, scrollTop, rowH, cols, canScrub, wheelOpen, onCloseWheel,
+  timeline, topAssetDate, scrollRef, scrollTop, rowH, cols, canScrub, wheelOpen, onCloseWheel,
 }: MediaTimeScrubberProps) {
   const { settings } = useSettings();
   const t = useTranslation();
@@ -42,17 +43,14 @@ export function MediaTimeScrubber({
   // Group consecutive assets into month marks (the wheel's rows + timeline).
   const months = useMemo<MonthMark[]>(() => {
     const out: MonthMark[] = [];
-    let key = "";
-    media.forEach((a, i) => {
-      if (!a.published_at) return;
-      const d = new Date(a.published_at);
-      if (isNaN(d.getTime())) return;
-      const y = d.getFullYear(), m = d.getMonth();
-      const k = `${y}-${m}`;
-      if (k !== key) { out.push({ y, m, startIdx: i }); key = k; }
-    });
+    let startIdx = 0;
+    for (const { month, count } of timeline) {
+      const [year, number] = month.split('-').map(Number);
+      if (year && number) out.push({ y: year, m: number - 1, startIdx });
+      startIdx += count;
+    }
     return out;
-  }, [media]);
+  }, [timeline]);
 
   const monthLabel = (m: number) => zh ? `${m + 1}月` : new Date(2000, m, 1).toLocaleString("en", { month: "short" });
   const rowLabel = (mk: MonthMark) => zh ? `${mk.y} ${mk.m + 1}月` : `${monthLabel(mk.m)} ${mk.y}`;
@@ -64,8 +62,8 @@ export function MediaTimeScrubber({
   const frac = () => { const mx = maxScroll(); return mx > 0 ? Math.min(1, Math.max(0, scrollTop / mx)) : 0; };
 
   // The asset at the top of the viewport → the pill's date.
-  const topIdx = Math.min(media.length - 1, Math.max(0, Math.floor(scrollTop / rowH) * cols));
-  const topDate = media[topIdx]?.published_at ? new Date(media[topIdx].published_at!) : null;
+  const topIdx = Math.max(0, Math.floor(scrollTop / rowH) * cols);
+  const topDate = topAssetDate ? new Date(topAssetDate) : null;
 
   // --- Pill visibility: hovering the strip, dragging, or recently scrolled. ---
   const [hovering, setHovering] = useState(false);

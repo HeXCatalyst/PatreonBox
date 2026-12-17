@@ -40,6 +40,7 @@ pub async fn report_bulk_comments(
     pages: Vec<serde_json::Value>,
     done: bool,
 ) -> Result<(), String> {
+    let _permit = super::library::checkpoint(&app).await;
     let state = app.state::<BulkCommentsState>();
     if !post_id.is_empty() {
         state.queue.lock().map_err(|e| e.to_string())?.push((post_id, pages));
@@ -149,7 +150,9 @@ fn campaign_id_for_post(conn: &rusqlite::Connection, post_id: &str) -> Option<St
 /// reads it, follows `links.next`, and reports the pages back for parsing.
 #[tauri::command]
 pub async fn fetch_post_comments(app: AppHandle, post_id: String) -> Result<usize, String> {
+    if super::library::busy(&app) { return Err("Library is read-only".into()); }
     let _fetch_guard = SINGLE_COMMENT_FETCH.lock().await;
+    let _permit = super::library::checkpoint(&app).await;
     // Close any lingering scraper window from a previous fetch (avoids a
     // "label already exists" collision) and reset the handoff slot.
     close_window(&app, SINGLE_COMMENT_WINDOW);
@@ -221,6 +224,7 @@ pub async fn fetch_post_comments(app: AppHandle, post_id: String) -> Result<usiz
     .build()
     .map_err(|e| e.to_string())?;
 
+    drop(_permit);
     // Poll for the reported pages (up to ~30s), or bail if the window is closed.
     let mut pages: Option<Vec<serde_json::Value>> = None;
     for _ in 0..30 {
@@ -236,8 +240,12 @@ pub async fn fetch_post_comments(app: AppHandle, post_id: String) -> Result<usiz
 
     let pages = pages.ok_or_else(|| "Timed out fetching comments".to_string())?;
 
-    let conn = open_db(&app)?;
-    save_comment_pages(&conn, &post_id, &pages)
+    let _permit = super::library::checkpoint(&app).await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = _permit;
+        let conn = open_db(&app)?;
+        save_comment_pages(&conn, &post_id, &pages)
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// Empty `data` is a valid cached result. Missing data, error responses, or a
@@ -361,6 +369,7 @@ struct BulkCommentProgress {
 /// Returns the number of comment rows written across all posts.
 #[tauri::command]
 pub async fn fetch_comments_for_posts(app: AppHandle, post_ids: Vec<String>) -> Result<usize, String> {
+    if super::library::busy(&app) { return Err("Library is read-only".into()); }
     use tauri::Emitter;
 
     // Same constraint as the single fetch: these ids are interpolated into URLs.
@@ -374,6 +383,7 @@ pub async fn fetch_comments_for_posts(app: AppHandle, post_ids: Vec<String>) -> 
     let total = ids.len();
 
     let _fetch_guard = BULK_COMMENT_FETCH.lock().await;
+    let _permit = super::library::checkpoint(&app).await;
     close_window(&app, BULK_COMMENT_WINDOW);
     {
         let state = app.state::<BulkCommentsState>();
@@ -463,31 +473,38 @@ pub async fn fetch_comments_for_posts(app: AppHandle, post_ids: Vec<String>) -> 
     let mut saved = 0usize;
     let mut failed = 0usize;
     let mut done_count = 0usize;
+    drop(_permit);
     let mut last_progress = std::time::Instant::now();
 
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
+        if super::library::busy(&app) { last_progress = std::time::Instant::now(); continue; }
+        let _permit = super::library::checkpoint(&app).await;
         let batch: Vec<(String, Vec<serde_json::Value>)> = {
             let state = app.state::<BulkCommentsState>();
             let mut q = state.queue.lock().map_err(|e| e.to_string())?;
             std::mem::take(&mut *q)
         };
 
-        if !batch.is_empty() {
-            let conn = match open_db(&app) {
-                Ok(conn) => conn,
-                Err(error) => {
-                    close_window(&app, BULK_COMMENT_WINDOW);
-                    return Err(error);
+        let empty = batch.is_empty();
+        if !empty {
+            done_count += batch.len();
+            let handle = app.clone();
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                let conn = open_db(&handle)?;
+                let (mut saved, mut failed) = (0, 0);
+                for (post_id, pages) in batch {
+                    match save_comment_pages(&conn, &post_id, &pages) {
+                        Ok(count) => saved += count,
+                        Err(_) => failed += 1usize,
+                    }
                 }
-            };
-            for (post_id, pages) in &batch {
-                match save_comment_pages(&conn, post_id, pages) {
-                    Ok(count) => saved += count,
-                    Err(_) => failed += 1,
-                }
-                done_count += 1;
+                Ok::<_, String>((saved, failed))
+            }).await.map_err(|e| e.to_string())?;
+            match result {
+                Ok((added, errors)) => { saved += added; failed += errors; }
+                Err(error) => { close_window(&app, BULK_COMMENT_WINDOW); return Err(error); }
             }
             last_progress = std::time::Instant::now();
             let _ = app.emit(
@@ -501,7 +518,7 @@ pub async fn fetch_comments_for_posts(app: AppHandle, post_ids: Vec<String>) -> 
             .done
             .load(std::sync::atomic::Ordering::Acquire);
         // Only stop once the drain is empty too, or a final batch could be lost.
-        if finished && batch.is_empty() {
+        if finished && empty {
             break;
         }
         if app.get_webview_window(BULK_COMMENT_WINDOW).is_none() {

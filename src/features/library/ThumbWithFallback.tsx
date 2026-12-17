@@ -16,7 +16,11 @@ import { assetUrl, type AssetUrlParts } from "../../lib/assetUrl";
  * NOT used by ImageGallery, whose justified layout needs true aspect ratios
  * the square thumbs can't provide.
  */
-export function ThumbWithFallback({
+export function ThumbWithFallback(props: Parameters<typeof Thumbnail>[0]) {
+  return <Thumbnail key={assetUrl(props.imagesDir, props.asset)} {...props} />;
+}
+
+function Thumbnail({
   imagesDir,
   asset,
   alt,

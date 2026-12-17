@@ -1,3 +1,4 @@
+import { libraryStorageKey } from "../../lib/libraryTransfer";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronLeft, ChevronDown, ChevronRight, Pause, Play, RotateCcw, X, XCircle, AlertTriangle } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -236,7 +237,7 @@ export function DownloadsView({ onClose, creatorName }: DownloadsViewProps) {
   const { jobs, paused, refresh } = useDownloadJobs();
   const [showCompleted, setShowCompleted] = useState(false);
   const [monitorOpen, setMonitorOpen] = useState(
-    () => localStorage.getItem(MONITOR_KEY) !== "0",
+    () => localStorage.getItem(libraryStorageKey(MONITOR_KEY)) !== "0",
   );
 
   // One pass instead of five filtered copies (P2-10): this runs per progress
@@ -252,7 +253,7 @@ export function DownloadsView({ onClose, creatorName }: DownloadsViewProps) {
 
   const toggleMonitor = () => {
     setMonitorOpen(open => {
-      localStorage.setItem(MONITOR_KEY, open ? "0" : "1");
+      localStorage.setItem(libraryStorageKey(MONITOR_KEY), open ? "0" : "1");
       return !open;
     });
   };

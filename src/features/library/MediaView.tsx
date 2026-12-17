@@ -1,9 +1,10 @@
+import { libraryStorageKey } from "../../lib/libraryTransfer";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import { Image as ImageIcon, Download, ArrowDownWideNarrow, ArrowUpWideNarrow, FileText, CheckSquare, Trash2, X, Check, CalendarClock, Star, Play, Music } from "lucide-react";
 import { Asset } from "../../types/db";
-import { getCreatorMedia, toggleFavoriteAsset } from "../../lib/db";
+import { getCreatorMedia, getMediaTimeline, MEDIA_PAGE_SIZE, type MediaMonth, toggleFavoriteAsset } from "../../lib/db";
 import { mediaKindOf, isImageFile, ALL_MEDIA_KINDS, type MediaKind } from "../../lib/media";
 import { getDemoPosts, getDemoAssets } from "../../lib/demoData";
 import { ImageLightbox } from "./ImageLightbox";
@@ -112,6 +113,8 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
   const t = useTranslation();
   const imagesDir = useImagesDir();
   const [media, setMedia] = useState<Asset[]>([]);
+  const [timeline, setTimeline] = useState<MediaMonth[]>([]);
+  const [lightboxPage, setLightboxPage] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [selectMode, setSelectMode] = useState(false);
@@ -125,7 +128,7 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
   // Which media kinds to show — 'all' or a single kind.
   const [kindFilter, setKindFilter] = useState<'all' | MediaKind>('all');
   const [size, setSize] = useState<number>(() => {
-    const stored = localStorage.getItem(SIZE_KEY);
+    const stored = localStorage.getItem(libraryStorageKey(SIZE_KEY));
     return stored ? parseInt(stored, 10) : DEFAULT_SIZE;
   });
 
@@ -162,23 +165,36 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
   const pendingProgressRafRef = useRef<number | null>(null);
   const imageCellIdsRef = useRef<Set<string>>(new Set());
 
+  // A query owns its page cache. Late page replies from a previous filter,
+  // creator or sort can never populate the next query.
+  const pages = useRef(new Set<number>());
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    const load = async () => {
-      try {
-        const kinds: MediaKind[] = kindFilter === 'all' ? ALL_MEDIA_KINDS : [kindFilter];
-        const items = demoMode ? loadDemoMedia(creatorId, order) : await getCreatorMedia(creatorId, order, kinds);
-        if (!cancelled) setMedia(items);
-      } catch (e) {
-        console.error("Failed to load creator media", e);
-        if (!cancelled) setMedia([]);
-      } finally {
-        if (!cancelled) setLoading(false);
+    const cache = pages.current = new Set<number>();
+    setMedia([]);
+    setTimeline([]);
+    setLightboxIndex(null);
+    setLightboxPage(null);
+    setSelected(new Set());
+    const kinds = kindFilter === "all" ? ALL_MEDIA_KINDS : [kindFilter];
+    if (demoMode) {
+      const items = loadDemoMedia(creatorId, order).filter(a => kinds.includes(mediaKindOf(a.file_name)!));
+      const counts = new Map<string, number>();
+      for (const item of items) {
+        const month = item.published_at?.slice(0, 7) ?? "";
+        counts.set(month, (counts.get(month) ?? 0) + 1);
       }
-    };
-    load();
-    return () => { cancelled = true; };
+      setTimeline(Array.from(counts, ([month, count]) => ({ month, count })));
+      setMedia(items);
+      setLoading(false);
+    } else {
+      setLoading(true);
+      getMediaTimeline(creatorId, order, kinds).then(months => {
+        if (cache !== pages.current) return;
+        setTimeline(months);
+        setMedia(new Array<Asset>(months.reduce((total, m) => total + m.count, 0)));
+      }).catch(console.error).finally(() => { if (cache === pages.current) setLoading(false); });
+    }
+    return () => { pages.current = new Set(); };
   }, [creatorId, order, demoMode, reloadKey, kindFilter]);
 
   // Drag-to-select: press on a cell and drag across others to paint a selection.
@@ -248,7 +264,7 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     loadedRef.current.clear();
     prefetchedRef.current.clear();
-  }, [creatorId, order]);
+  }, [creatorId, order, kindFilter, imagesDir]);
 
   // Track the scroll container's size (responsive columns + viewport height).
   useEffect(() => {
@@ -299,7 +315,7 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
   const handleSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = parseInt(e.target.value, 10);
     setSize(val);
-    localStorage.setItem(SIZE_KEY, String(val));
+    localStorage.setItem(libraryStorageKey(SIZE_KEY), String(val));
   };
 
   // --- Derived grid geometry (matches the old `auto-fill, minmax(size, 1fr)` column count).
@@ -315,7 +331,34 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
   const endRow = Math.min(totalRows, lastRow + OVERSCAN);
   const startIdx = startRow * cols;
   const endIdx = Math.min(media.length, endRow * cols);
-  const visible = media.slice(startIdx, endIdx);
+  const firstPage = Math.floor(startIdx / MEDIA_PAGE_SIZE);
+  const lastPage = Math.floor((endIdx - 1) / MEDIA_PAGE_SIZE);
+  useEffect(() => {
+    if (demoMode || loading || !media.length) return;
+    const cache = pages.current;
+    const kinds = kindFilter === "all" ? ALL_MEDIA_KINDS : [kindFilter];
+    const needed = new Set<number>();
+    for (let page = firstPage; page <= lastPage; page++) needed.add(page);
+    if (lightboxPage !== null) needed.add(lightboxPage);
+    for (const page of needed) {
+      if (cache.has(page)) continue;
+      cache.add(page);
+      const offset = page * MEDIA_PAGE_SIZE;
+      getCreatorMedia(creatorId, order, kinds, offset).then(rows => {
+        if (cache !== pages.current) return;
+        setMedia(prev => {
+          const next = prev.slice();
+          rows.forEach((row, i) => { if (offset + i < next.length) next[offset + i] = row; });
+          return next;
+        });
+      }).catch(error => {
+        cache.delete(page);
+        if (cache === pages.current) setDeleteError(String(error));
+      });
+    }
+  }, [firstPage, lastPage, lightboxPage, loading, media.length, demoMode, creatorId, order, kindFilter]);
+  const visible = Array.from(media.slice(startIdx, endIdx));
+  const onLightboxIndex = useCallback((i: number) => setLightboxPage(Math.floor(i / MEDIA_PAGE_SIZE)), []);
   const offsetY = PAD + startRow * rowH;
 
   // --- Thumbnail load progress bar. Tracks only the image cells currently in
@@ -323,7 +366,7 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
   // is recomputed each render from `visible`; markProgress() — called by each
   // ThumbImg onLoad — coalesces into a single rAF that mutates the bar width
   // directly. No setState, so a burst of decodes doesn't re-render this grid.
-  const imageCellIds = visible.filter(a => mediaKindOf(a.file_name) === "image").map(a => a.id);
+  const imageCellIds = visible.filter(a => a && mediaKindOf(a.file_name) === "image").map(a => a.id);
   imageCellIdsRef.current = new Set(imageCellIds);
 
   const markProgress = useCallback(() => {
@@ -571,6 +614,7 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
             >
               {visible.map((asset, i) => {
                 const realIdx = startIdx + i;
+                if (!asset) return <div key={realIdx} className="aspect-square rounded bg-muted/40" />;
                 const isSelected = selected.has(asset.id);
                 return (
                   <div
@@ -625,7 +669,7 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
                         // ones stay shown so they never flicker during a fling.
                         <div className="w-full h-full rounded bg-muted/40" />
                       ) : (
-                        <ThumbImg
+                        <ThumbImg key={url}
                           src={url}
                           fallbackSrc={assetUrl(imagesDir, asset, "high") ?? undefined}
                           localPath={asset.local_path}
@@ -671,7 +715,8 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
       </div>
         {!loading && media.length > 0 && (
           <MediaTimeScrubber
-            media={media}
+            timeline={timeline}
+            topAssetDate={media[Math.floor(scrollTop / rowH) * cols]?.published_at}
             scrollRef={scrollRef}
             scrollTop={scrollTop}
             rowH={rowH}
@@ -687,6 +732,7 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
         <ImageLightbox
           images={media}
           initialIndex={lightboxIndex}
+          onIndexChange={onLightboxIndex}
           onClose={() => setLightboxIndex(null)}
         />
       )}

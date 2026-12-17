@@ -11,10 +11,11 @@ interface ImageLightboxProps {
   images: Asset[];       // downloaded image assets for the current post
   initialIndex: number;  // index of the image that was clicked
   onClose: () => void;
+  onIndexChange?: (index: number) => void;
   onSaveSuccess?: () => void;
 }
 
-export function ImageLightbox({ images, initialIndex, onClose, onSaveSuccess }: ImageLightboxProps) {
+export function ImageLightbox({ images, initialIndex, onClose, onIndexChange, onSaveSuccess }: ImageLightboxProps) {
   const t = useTranslation();
   const imagesDir = useImagesDir();
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
@@ -38,6 +39,7 @@ export function ImageLightbox({ images, initialIndex, onClose, onSaveSuccess }: 
   const panRef = useRef(pan);
   panRef.current = pan;
 
+  useEffect(() => onIndexChange?.(currentIndex), [currentIndex, onIndexChange]);
   const current = images[currentIndex];
   const hasMultiple = images.length > 1;
   const isVideo = isVideoFile(current?.file_name ?? "");
@@ -154,7 +156,7 @@ export function ImageLightbox({ images, initialIndex, onClose, onSaveSuccess }: 
     panStart.current = { ...pan };
   };
 
-  if (!current) return null;
+  if (!current) return <button className="fixed inset-0 z-50 bg-background" onClick={onClose}>{t.mediaView.loading}</button>;
 
   return (
     <div

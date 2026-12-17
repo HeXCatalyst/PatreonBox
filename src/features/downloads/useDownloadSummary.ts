@@ -1,13 +1,12 @@
-import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useTauriEvents } from "../library/hooks/useTauriEvents";
+import { useCallback, useRef, useState } from "react";
+import { useQueueEvents, type Changes } from "./useQueueEvents";
 import {
   deriveDownloadSummary,
   sameDownloadSummary,
   type DownloadJobStatus,
   type DownloadSummary,
 } from "./downloadSummary";
-import type { DownloadJob, DownloadSummaryState } from "./useDownloadJobs";
+import type { DownloadSummaryState } from "./useDownloadJobs";
 
 /**
  * The app shell's (LibraryView's) lightweight view of the download queue.
@@ -34,54 +33,26 @@ export function useDownloadSummary(): DownloadSummary {
   const jobsRef = useRef<Record<string, { status: DownloadJobStatus }>>({});
   const pausedRef = useRef(false);
 
-  // Recompute from the refs and commit only on change. Returning `prev` when
-  // unchanged is the React-bailout that prevents the re-render.
-  const recompute = useCallback((prev: DownloadSummary): DownloadSummary => {
-    const next = deriveDownloadSummary(jobsRef.current, pausedRef.current);
-    return sameDownloadSummary(prev, next) ? prev : next;
+  const apply = useCallback((batch: Changes, seed?: DownloadSummaryState) => {
+    if (seed) {
+      jobsRef.current = Object.create(null);
+      for (const j of seed.active) jobsRef.current[j.asset_id] = { status: j.status };
+      pausedRef.current = seed.paused;
+    }
+    let changed = !!seed || batch.paused !== undefined;
+    pausedRef.current = batch.paused ?? pausedRef.current;
+    for (const [id, job] of batch.jobs) {
+      const active = job && ["paused", "queued", "downloading"].includes(job.status);
+      if (jobsRef.current[id]?.status === (active ? job.status : undefined)) continue;
+      if (active) jobsRef.current[id] = { status: job.status };
+      else delete jobsRef.current[id];
+      changed = true;
+    }
+    if (changed) {
+      const next = deriveDownloadSummary(jobsRef.current, pausedRef.current);
+      setSummary(prev => sameDownloadSummary(prev, next) ? prev : next);
+    }
   }, []);
-
-  useEffect(() => {
-    invoke<DownloadSummaryState>("get_download_summary")
-      .then(state => {
-        const map: Record<string, { status: DownloadJobStatus }> = {};
-        for (const j of state.active) map[j.asset_id] = { status: j.status };
-        // Known race (accepted): an event that arrives before this seed resolves
-        // lands in the map and is then overwritten here. The lost state heals on
-        // the next event for that job; the window is a single launch-time
-        // round trip and the alternative (buffering events until the seed lands)
-        // would delay the badge behind a slower path.
-        jobsRef.current = map;
-        pausedRef.current = state.paused;
-        setSummary(recompute);
-      })
-      .catch(e => console.error("get_download_summary failed", e));
-  }, [recompute]);
-
-  useTauriEvents({
-    "download-job-update": (job: DownloadJob) => {
-      const next = { ...jobsRef.current };
-      if (job.status === "done" || job.status === "cancelled" || job.status === "failed") {
-        // No longer outstanding, and this map only feeds the derived count.
-        delete next[job.asset_id];
-      } else {
-        next[job.asset_id] = { status: job.status };
-      }
-      jobsRef.current = next;
-      setSummary(recompute);
-    },
-    "download-job-removed": (assetId: string) => {
-      if (!(assetId in jobsRef.current)) return;
-      const next = { ...jobsRef.current };
-      delete next[assetId];
-      jobsRef.current = next;
-      setSummary(recompute);
-    },
-    "download-paused": (p: boolean) => {
-      pausedRef.current = p;
-      setSummary(recompute);
-    },
-  });
-
+  useQueueEvents("get_download_summary", apply);
   return summary;
 }

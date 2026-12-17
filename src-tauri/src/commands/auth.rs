@@ -2,6 +2,7 @@ use tauri::{AppHandle, Manager};
 
 #[tauri::command]
 pub async fn open_auth_webview(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     use tauri::{WebviewWindowBuilder, WebviewUrl};
 
     // Check if window already exists

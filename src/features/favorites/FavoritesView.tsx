@@ -1,3 +1,4 @@
+import { libraryStorageKey } from "../../lib/libraryTransfer";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronLeft, Star, Image as ImageIcon, FileText, ArrowDownWideNarrow, ArrowUpWideNarrow } from "lucide-react";
 import { FavoriteAsset } from "../../types/db";
@@ -42,7 +43,7 @@ export function FavoritesView({ onClose, onOpenPost }: FavoritesViewProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [size, setSize] = useState<number>(() => {
-    const stored = localStorage.getItem(SIZE_KEY);
+    const stored = localStorage.getItem(libraryStorageKey(SIZE_KEY));
     const n = stored ? parseInt(stored, 10) : DEFAULT_SIZE;
     return isNaN(n) ? DEFAULT_SIZE : n;
   });
@@ -50,7 +51,7 @@ export function FavoritesView({ onClose, onOpenPost }: FavoritesViewProps) {
   const handleSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = parseInt(e.target.value, 10);
     setSize(val);
-    localStorage.setItem(SIZE_KEY, String(val));
+    localStorage.setItem(libraryStorageKey(SIZE_KEY), String(val));
   };
 
 

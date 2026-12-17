@@ -118,6 +118,7 @@ pub fn get_sync_runs(app: AppHandle, limit: Option<i64>) -> Result<Vec<SyncRunVi
 
 #[tauri::command(async)]
 pub fn clear_sync_runs(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let conn = open_db(&app)?;
     conn.execute("DELETE FROM sync_runs", []).map_err(|e| e.to_string())?;
     Ok(())
@@ -145,6 +146,7 @@ pub fn get_unseen_failed_count(app: AppHandle) -> Result<i64, String> {
 /// Mark all current runs as seen: stamp `last_seen_sync_runs_at` = now and persist.
 #[tauri::command(async)]
 pub fn mark_sync_runs_seen(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let now = chrono::Utc::now().to_rfc3339();
     let state = app.state::<super::settings::AppSettingsState>();
     state.update_at(&super::settings::settings_path(&app)?, |s| {

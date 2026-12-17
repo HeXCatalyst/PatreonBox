@@ -1,3 +1,4 @@
+import { libraryStorageKey } from "../../lib/libraryTransfer";
 import { Asset } from "../../types/db";
 import { Image as ImageIcon, Download } from "lucide-react";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
@@ -28,7 +29,7 @@ export function ImageGallery({ assets, downloadedImages, totalCount, onOpenLight
   const t = useTranslation();
   const imagesDir = useImagesDir();
   const [rowH, setRowH] = useState<number>(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = localStorage.getItem(libraryStorageKey(STORAGE_KEY));
     const n = stored ? parseInt(stored, 10) : DEFAULT_ROW_H;
     return isNaN(n) ? DEFAULT_ROW_H : n;
   });
@@ -59,7 +60,7 @@ export function ImageGallery({ assets, downloadedImages, totalCount, onOpenLight
   const handleSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = parseInt(e.target.value, 10);
     setRowH(val);
-    localStorage.setItem(STORAGE_KEY, String(val));
+    localStorage.setItem(libraryStorageKey(STORAGE_KEY), String(val));
   };
 
   // Aspect (w/h) for an asset: measured once loaded; a gentle default until then

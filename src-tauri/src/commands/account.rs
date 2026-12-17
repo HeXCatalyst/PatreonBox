@@ -16,8 +16,7 @@ pub struct PatreonUser {
 pub struct AccountInfoState(pub std::sync::RwLock<Option<PatreonUser>>);
 
 fn account_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app.path().app_data_dir()
-        .map_err(|e| e.to_string())?
+    Ok(super::library::directory(app)
         .join("account.json"))
 }
 
@@ -26,6 +25,7 @@ fn account_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 // non-async fn = "sync_threadpool" in Tauri v2, no signature change).
 #[tauri::command(async)]
 pub fn report_account_info(app: AppHandle, user: PatreonUser) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     // Write to disk first — if this fails, state is unchanged and an error is returned
     let json = serde_json::to_string_pretty(&user).map_err(|e| e.to_string())?;
     std::fs::write(account_path(&app)?, json).map_err(|e| e.to_string())?;
@@ -47,6 +47,7 @@ pub fn get_account_info(app: AppHandle) -> Result<Option<PatreonUser>, String> {
 /// `async` is required because of the tokio::time::sleep call.
 #[tauri::command]
 pub async fn logout(app: AppHandle) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     use tauri::{WebviewWindowBuilder, WebviewUrl};
 
     // Clear managed state

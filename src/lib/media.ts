@@ -13,9 +13,11 @@
  * media_type='video' and then never appeared in the media wall or its filter.
  */
 
-const IMAGE_RE = /\.(jpg|jpeg|png|webp|gif|bmp)$/i;
-const VIDEO_RE = /\.(mp4|webm|mov|m4v|mkv|avi)$/i;
-const AUDIO_RE = /\.(mp3|wav|ogg|flac|m4a|aac)$/i;
+export const MEDIA_EXTENSIONS = {
+  image: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'],
+  video: ['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi'],
+  audio: ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'],
+};
 
 export type MediaKind = 'image' | 'video' | 'audio';
 
@@ -24,10 +26,10 @@ export const ALL_MEDIA_KINDS: MediaKind[] = ['image', 'video', 'audio'];
 
 /** Classify an asset by filename extension. `null` = not renderable media. */
 export function mediaKindOf(fileName: string): MediaKind | null {
-  if (IMAGE_RE.test(fileName)) return 'image';
-  if (VIDEO_RE.test(fileName)) return 'video';
-  if (AUDIO_RE.test(fileName)) return 'audio';
-  return null;
+  const dot = fileName.lastIndexOf('.');
+  if (dot < 0) return null;
+  const ext = fileName.slice(dot + 1).toLowerCase();
+  return ALL_MEDIA_KINDS.find(kind => MEDIA_EXTENSIONS[kind].includes(ext)) ?? null;
 }
 
 export const isImageFile = (fileName: string) => mediaKindOf(fileName) === 'image';

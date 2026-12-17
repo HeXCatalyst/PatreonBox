@@ -66,6 +66,7 @@ pub async fn get_sync_checkpoint(app: AppHandle, creator_id: String) -> Result<O
 
 #[tauri::command]
 pub async fn clear_sync_checkpoint(app: AppHandle, creator_id: String) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let conn = open_db(&app)?;
     conn.execute(
         "DELETE FROM sync_checkpoints WHERE creator_id = ?1",
@@ -103,6 +104,7 @@ fn finish_scrape_success(app: &AppHandle, run_id: &Option<String>, creator_id: &
 
 #[tauri::command]
 pub async fn scrape_creator_posts(app: AppHandle, creator_url: String, creator_id: String, max_posts: Option<usize>, mode: String, resume_cursor: Option<String>, incremental: Option<bool>) -> Result<usize, String> {
+    let _permit = super::library::mutate(&app)?;
     use tauri::{WebviewWindowBuilder, WebviewUrl};
 
     let limit = max_posts.unwrap_or(99999);
@@ -334,6 +336,7 @@ pub async fn scrape_creator_posts(app: AppHandle, creator_url: String, creator_i
     let tick_of = |app: &AppHandle| {
         app.state::<ScrapeProgressTick>().0.load(std::sync::atomic::Ordering::Relaxed)
     };
+    drop(_permit);
     let mut last_tick = tick_of(&app);
     let mut last_advance = std::time::Instant::now();
     let mut revealed = false;
@@ -341,6 +344,8 @@ pub async fn scrape_creator_posts(app: AppHandle, creator_url: String, creator_i
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
+        if super::library::busy(&app) { last_advance = std::time::Instant::now(); continue; }
+        let _permit = super::library::checkpoint(&app).await;
         let posts_opt = {
             let state = app.state::<ScrapedPostsRawState>();
             let mut data = state.0.lock().map_err(|e| e.to_string())?;
@@ -387,6 +392,7 @@ pub async fn scrape_creator_posts(app: AppHandle, creator_url: String, creator_i
 
     close_window(&app, "post-scraper");
 
+    let _permit = super::library::checkpoint(&app).await;
     // Stalled. Any pages that did land are already committed, so record the
     // partial import rather than reporting a flat zero.
     let imported = (super::sync_history::creator_post_count(&app, &creator_id) - posts_before).max(0);
@@ -562,6 +568,14 @@ fn parse_post(post: &serde_json::Value, creator_id: &str) -> Option<ParsedPost> 
 
 #[tauri::command]
 pub async fn report_scraped_post_page(app: AppHandle, creator_id: String, page: serde_json::Value, cursor: Option<String>, mode: String, incremental: Option<bool>) -> Result<bool, String> {
+    let _permit = super::library::checkpoint(&app).await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = _permit;
+        save_post_page(app, creator_id, page, cursor, mode, incremental)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn save_post_page(app: AppHandle, creator_id: String, page: serde_json::Value, cursor: Option<String>, mode: String, incremental: Option<bool>) -> Result<bool, String> {
     eprintln!("DEBUG: Processing streaming API page for creator {} (mode={}, cursor={:?})...", creator_id, mode, cursor);
     // Counts as forward progress for the stall timeout in `scrape_creator_posts`:
     // a page that is slow to persist is still a page being worked on.

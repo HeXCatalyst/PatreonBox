@@ -192,6 +192,7 @@ fn prune_empty_directories(root: &Path) {
 /// leaves the source completely untouched, and returns an error.
 #[tauri::command]
 pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> Result<(), String> {
+    let _permit = super::library::mutate(&app)?;
     let lock_state = app.state::<ImageMigrationLock>();
     let _guard = lock_state.exclusive()?;
     super::download_manager::check_idle_for_migration(&app).await?;
@@ -199,7 +200,7 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
     let target_dir = match target_dir {
         Some(t) => t,
         None => {
-            let app_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+            let app_data_dir = super::library::directory(&app);
             app_data_dir.join("images").to_string_lossy().to_string()
         }
     };
@@ -231,6 +232,7 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
     // plain string prefix check).
     let source_canon = best_effort_canonicalize(&source);
     let target_canon = best_effort_canonicalize(&target);
+    super::library::check_migration_target(&app, &target_canon)?;
     if target_canon.starts_with(&source_canon) || source_canon.starts_with(&target_canon) {
         return Err("Target folder cannot be inside, or contain, the current images folder".to_string());
     }
@@ -244,7 +246,9 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
     if target.starts_with(&source_canon) || source_canon.starts_with(&target) {
         return Err("Source and target must be separate directories".into());
     }
-    let (files, total_bytes) = list_files_with_sizes(&source)?;
+    let scan_root = source.clone();
+    let (files, total_bytes) = tauri::async_runtime::spawn_blocking(move || list_files_with_sizes(&scan_root))
+        .await.map_err(|e| e.to_string())??;
 
     let available = fs4::available_space(&target)
         .map_err(|e| format!("Cannot check free disk space: {}", e))?;
