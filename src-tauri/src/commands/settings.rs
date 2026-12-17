@@ -136,13 +136,55 @@ impl Default for AppSettings {
 /// Managed state holding the current settings (kept in sync with settings.json).
 pub struct AppSettingsState(pub std::sync::RwLock<AppSettings>);
 
+impl AppSettingsState {
+    pub(crate) fn update_at(
+        &self,
+        path: &std::path::Path,
+        update: impl FnOnce(&mut AppSettings),
+    ) -> Result<(), String> {
+        // Serialize all writers, including sync notifications. A failed write
+        // must leave both the live directory and the previous settings intact.
+        let mut current = self.0.write().map_err(|e| e.to_string())?;
+        let mut next = current.clone();
+        update(&mut next);
+        let parent = path.parent().ok_or("Missing settings directory")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(tmp.as_file_mut(), &next).map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        tmp.persist(path).map_err(|e| e.error.to_string())?;
+        *current = next;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_migration_preserves_active_media_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppSettingsState(std::sync::RwLock::new(AppSettings::default()));
+        let path = dir.path().join("settings.json");
+        state.update_at(&path, |s| s.custom_images_dir = Some("original".into())).unwrap();
+        // A directory cannot be replaced by a settings file, even as root.
+        assert!(state.update_at(dir.path(), |s| s.custom_images_dir = Some("target".into())).is_err());
+        assert_eq!(state.0.read().unwrap().custom_images_dir.as_deref(), Some("original"));
+        state.update_at(&path, |s| s.language = "zh".into()).unwrap();
+        let saved: AppSettings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.custom_images_dir.as_deref(), Some("original"));
+        assert_eq!(saved.language, "zh");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
 #[derive(Serialize)]
 pub struct StorageUsage {
     pub db_bytes: u64,
     pub images_bytes: u64,
 }
 
-fn settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(super) fn settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(app.path().app_data_dir()
         .map_err(|e| e.to_string())?
         .join("settings.json"))
@@ -254,28 +296,16 @@ pub fn scraper_windows_hidden(app: &AppHandle) -> bool {
 
 #[tauri::command(async)]
 pub fn write_settings(app: AppHandle, mut settings: AppSettings) -> Result<(), String> {
-    // Reject outright while a migration holds the lock, rather than relying on
-    // timing to avoid a stale-cache write landing between migrate_images_dir's
-    // own settings write and this command's read of the current value below.
     super::image_migration::check_not_migrating(&app)?;
     let state = app.state::<AppSettingsState>();
-    // custom_images_dir is exclusively owned by migrate_images_dir, which writes
-    // it directly (out-of-band from this command) the instant a migration
-    // completes. A generic settings write from a stale frontend cache — e.g. the
-    // user navigated away from Settings mid-migration and changed something else
-    // before the migration UI's refreshSettings() call landed — must never be
-    // allowed to revert it to a pre-migration value while the files have already
-    // moved. Always keep the backend's current value for this one field.
-    {
-        let current = state.0.read().map_err(|e| e.to_string())?;
+    state.update_at(&settings_path(&app)?, |current| {
+        // These fields are maintained by backend commands, even if a frontend
+        // settings snapshot was taken before migration or notification changes.
         settings.custom_images_dir = current.custom_images_dir.clone();
-    }
-    // Update managed state so build_http_client sees the new proxy immediately
-    *state.0.write().map_err(|e| e.to_string())? = settings.clone();
-    // Persist to disk
-    let path = settings_path(&app)?;
-    let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| e.to_string())
+        settings.last_seen_sync_runs_at = current.last_seen_sync_runs_at.clone();
+        settings.thumbs_backfilled = current.thumbs_backfilled;
+        *current = settings;
+    })
 }
 
 #[tauri::command]
@@ -304,12 +334,11 @@ pub fn get_app_version(app: AppHandle) -> String {
 
 #[tauri::command]
 pub async fn clear_all_data(app: AppHandle) -> Result<(), String> {
-    super::image_migration::check_not_migrating(&app)?;
     // Full-table DELETEs + remove_dir_all over thousands of files would freeze
-    // the UI if run on the main thread. The migration check above is cheap (one
-    // AtomicBool read) so it stays here; the heavy DB + FS work moves to a
-    // blocking pool.
+    // the UI on the main thread. Keep the library locked for the whole operation.
     tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<super::image_migration::ImageMigrationLock>();
+        let _guard = lock.exclusive()?;
         let conn = open_db(&app)?;
         // One transaction for all four DELETEs: a crash part-way through must not
         // leave a half-cleared library (posts gone but assets/sync rows still

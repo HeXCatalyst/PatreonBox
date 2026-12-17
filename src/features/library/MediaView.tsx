@@ -9,6 +9,7 @@ import { getDemoPosts, getDemoAssets } from "../../lib/demoData";
 import { ImageLightbox } from "./ImageLightbox";
 import { MediaTimeScrubber } from "./MediaTimeScrubber";
 import { useTranslation } from "../../lib/i18n";
+import { useSettings } from "../settings/SettingsContext";
 import { assetUrl, useImagesDir } from "../../lib/assetUrl";
 import { Button } from "@/components/ui/button";
 import { ToolbarButton } from "@/components/ui/toolbar-button";
@@ -116,6 +117,9 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const { settings } = useSettings();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [wheelOpen, setWheelOpen] = useState(false);
   // Which media kinds to show — 'all' or a single kind.
@@ -217,15 +221,25 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
 
   const handleDeleteSelected = async () => {
     const ids = Array.from(selected);
-    if (ids.length === 0) return;
+    if (ids.length === 0 || deleting || demoMode) return;
+    setDeleting(true);
+    setDeleteError("");
     try {
-      await invoke("delete_downloaded_assets", { assetIds: ids });
-    } catch (e) {
-      console.error("delete failed", e);
+      const result = await invoke<{
+        cleared: number; file_failures: number; db_failures: number; thumbnail_failures: number;
+      }>("delete_downloaded_assets", { assetIds: ids, deleteMode: settings.delete_mode });
+      const { cleared, file_failures, db_failures, thumbnail_failures } = result;
+      if (file_failures || db_failures || thumbnail_failures) {
+        setDeleteError(t.mediaView.deletePartial(cleared, file_failures, db_failures, thumbnail_failures));
+      }
+    } catch {
+      setDeleteError(t.mediaView.deleteFailed);
+    } finally {
+      setDeleting(false);
+      setConfirmOpen(false);
+      exitSelect();
+      setReloadKey(k => k + 1);
     }
-    setConfirmOpen(false);
-    exitSelect();
-    setReloadKey(k => k + 1); // deleted images are no longer downloaded → drop from the wall
   };
 
   // Reset scroll to top when the underlying media changes (new creator / re-sort).
@@ -412,7 +426,7 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
       <span className="text-xs text-muted-foreground tabular-nums">{t.mediaView.selectedCount(selected.size)}</span>
       <ToolbarButton
         onClick={() => setConfirmOpen(true)}
-        disabled={selected.size === 0}
+        disabled={selected.size === 0 || demoMode || deleting}
         tone="danger"
       >
         <Trash2 className="h-3.5 w-3.5" />
@@ -501,6 +515,12 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
       </div>
         )}
 
+      {deleteError && (
+        <div role="alert" className="flex items-center justify-between gap-2 px-4 py-2 text-sm text-destructive">
+          {deleteError}
+          <button aria-label={t.downloads.dismissError} onClick={() => setDeleteError("")}><X size={16} /></button>
+        </div>
+      )}
       {/* Thumbnail load progress: thin bar under the header. Three states:
           - loading (DB query): indeterminate — a 1/3-width segment slides
             left→right (reuses the existing sync-indeterminate keyframe).
@@ -671,15 +691,15 @@ export function MediaView({ creatorId, creatorName, order, onOrderChange, onShow
         />
       )}
 
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <Dialog open={confirmOpen} onOpenChange={open => { if (!deleting) setConfirmOpen(open); }}>
         <DialogContent showCloseButton={false}>
           <DialogHeader>
             <DialogTitle>{t.mediaView.deleteConfirmTitle(selected.size)}</DialogTitle>
-            <DialogDescription>{t.mediaView.deleteConfirmDesc}</DialogDescription>
+            <DialogDescription>{settings.delete_mode === "direct" ? t.mediaView.deletePermanent : t.mediaView.deleteConfirmDesc}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmOpen(false)}>{t.common.cancel}</Button>
-            <Button variant="destructive" onClick={handleDeleteSelected}>{t.mediaView.deleteSelected}</Button>
+            <Button variant="outline" disabled={deleting} onClick={() => setConfirmOpen(false)}>{t.common.cancel}</Button>
+            <Button variant="destructive" disabled={deleting} onClick={handleDeleteSelected}>{t.mediaView.deleteSelected}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

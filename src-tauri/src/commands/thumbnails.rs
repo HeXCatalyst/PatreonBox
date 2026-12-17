@@ -7,22 +7,15 @@ use std::path::PathBuf;
 /// `images/{creator}/thumb/{stem}.webp`，{stem} 是原文件名去掉扩展名。
 /// 缩略图位于与 high_res/ 同级的 thumb/ 子目录，确保两者一起迁移、一起删除。
 pub fn thumb_path(images_dir: &std::path::Path, local_path: &str) -> Option<PathBuf> {
-    // local_path 形如 "images/{creator}/high_res/{file}.{ext}"
     let rel = local_path.strip_prefix("images/")?;
-    let mut parts: Vec<&str> = rel.split('/').collect();
-    if parts.len() < 3 { return None; }
-    // parts = [creator, "high_res", file]
-    if parts[1] != "high_res" { return None; }
-    let file = parts[2];
-    let stem = file.rsplit_once('.').map(|(s, _)| s)?;
-    let ext = file.rsplit_once('.').map(|(_, e)| e)?;
+    let mut parts = rel.split('/');
+    let (creator, folder, file) = (parts.next()?, parts.next()?, parts.next()?);
+    if folder != "high_res" || parts.next().is_some() { return None; }
+    let (stem, ext) = file.rsplit_once('.')?;
     if !is_image_ext(ext) { return None; }
-    parts[1] = "thumb";
-    let thumb_name = format!("{}.webp", stem);
-    parts[2] = &thumb_name;
-    // 去掉 "images/" 前缀后拼到 images_dir
-    let thumb_rel = parts.join("/");
-    Some(images_dir.join(thumb_rel))
+    super::file_ops::checked_media_path(images_dir, rel).ok()?;
+    let thumb = format!("{creator}/thumb/{stem}.webp");
+    super::file_ops::checked_media_path(images_dir, &thumb).ok()
 }
 
 /// 缩略图系统处理的图像扩展名判断。需与 `mediaKindOf`（src/lib/media.ts）
@@ -63,25 +56,40 @@ pub fn generate_thumb(src: &std::path::Path, dst: &std::path::Path) -> Result<()
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {}", parent.display(), e))?;
     }
     // 先写临时文件再 rename，避免编码中途崩溃留下半截 .webp 被懒加载误当真缩略图
-    let tmp_dst = dst.with_extension("webp.tmp");
+    let mut tmp = tempfile::Builder::new().suffix(".webp.tmp")
+        .tempfile_in(dst.parent().ok_or("Invalid thumbnail directory")?)
+        .map_err(|e| e.to_string())?;
     // 用 webp crate 做有损 q80 编码。`image` 自带的 WebP 编码器仅支持无损
     // （image-webp encoder.rs:12），无法满足 spec D1 的有损 q80 存储预期。
     let bytes = webp::Encoder::from_image(&resized)
-        .map_err(|e| format!("encode {}: {}", tmp_dst.display(), e))?
+        .map_err(|e| format!("encode {}: {}", dst.display(), e))?
         .encode(80.0);
-    std::fs::write(&tmp_dst, &*bytes)
-        .map_err(|e| format!("encode {}: {}", tmp_dst.display(), e))?;
-    // 若 rename 失败，清理 .webp.tmp 半成品，避免遗留被懒加载误当真缩略图。
-    if let Err(e) = std::fs::rename(&tmp_dst, dst) {
-        let _ = std::fs::remove_file(&tmp_dst);
-        return Err(format!("rename: {}", e));
-    }
+    std::io::Write::write_all(&mut tmp, &bytes).map_err(|e| e.to_string())?;
+    tmp.persist(dst).map_err(|e| e.error.to_string())?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_paths_stay_in_the_media_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for invalid in [
+            "images/../high_res/sample.jpg", "images//high_res/sample.jpg",
+            "images/c/high_res/sample.jpg/child", "images/c/high_res/..\\x.jpg",
+        ] {
+            assert_eq!(thumb_path(root, invalid), None);
+        }
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(root.join("c")).unwrap();
+            std::os::unix::fs::symlink(root, root.join("c/thumb")).unwrap();
+            assert_eq!(thumb_path(root, "images/c/high_res/sample.jpg"), None);
+        }
+    }
 
     #[test]
     fn thumb_path_png() {

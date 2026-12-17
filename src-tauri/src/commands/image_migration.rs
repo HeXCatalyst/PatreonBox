@@ -1,44 +1,27 @@
 use tauri::{AppHandle, Manager};
-use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-/// Process-wide flag: true while an image-directory migration is running.
-/// Every command that touches files under the images directory must check
-/// this via `check_not_migrating` before doing any I/O.
-pub struct ImageMigrationLock(pub AtomicBool);
+/// Directory switches and destructive operations are exclusive. A retry
+/// holds a read guard from path resolution through registration.
+#[derive(Default)]
+pub struct ImageMigrationLock(RwLock<()>);
+
+impl ImageMigrationLock {
+    pub fn exclusive(&self) -> Result<RwLockWriteGuard<'_, ()>, String> {
+        self.0.try_write().map_err(|_| "Media library is busy".to_string())
+    }
+
+    pub fn shared(&self) -> Result<RwLockReadGuard<'_, ()>, String> {
+        self.0.try_read().map_err(|_| "Media library is busy".to_string())
+    }
+}
 
 pub fn check_not_migrating(app: &AppHandle) -> Result<(), String> {
-    let lock = app.state::<ImageMigrationLock>();
-    if lock.0.load(Ordering::SeqCst) {
-        return Err("Image migration is in progress".to_string());
-    }
-    Ok(())
-}
-
-/// Holds the migration lock for as long as it's alive, and releases it when
-/// dropped — on every exit path (success, early return, or panic unwind) —
-/// so a bug in the migration logic below can never leave the app permanently
-/// locked. The only way to construct one is `acquire`, which performs the
-/// compare-and-swap itself, so "lock claimed" and "guard exists" can never
-/// drift apart even if a future edit inserts fallible code around it.
-pub struct MigrationLockGuard<'a> {
-    lock: &'a AtomicBool,
-}
-
-impl<'a> MigrationLockGuard<'a> {
-    pub fn acquire(lock: &'a AtomicBool) -> Result<Self, String> {
-        lock.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .map_err(|_| "Image migration already in progress".to_string())?;
-        Ok(Self { lock })
-    }
-}
-
-impl<'a> Drop for MigrationLockGuard<'a> {
-    fn drop(&mut self) {
-        self.lock.store(false, Ordering::SeqCst);
-    }
+    app.state::<ImageMigrationLock>().shared().map(drop)
 }
 
 use std::path::{Path, PathBuf};
+use std::fs;
 use sha2::{Sha256, Digest};
 use std::io::{Read, Write};
 use tauri::Emitter;
@@ -80,10 +63,12 @@ fn list_files_with_sizes(root: &Path) -> Result<(Vec<PathBuf>, u64), String> {
         for entry in std::fs::read_dir(current).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
-            if path.is_dir() {
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_dir() {
                 walk(base, &path, out, total)?;
             } else {
-                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                if !kind.is_file() { return Err("Cannot migrate links or special files".into()); }
+                let size = entry.metadata().map_err(|e| e.to_string())?.len();
                 *total += size;
                 out.push(path.strip_prefix(base).map_err(|e| e.to_string())?.to_path_buf());
             }
@@ -115,6 +100,91 @@ fn best_effort_canonicalize(path: &Path) -> PathBuf {
     }
 }
 
+// Never recursively erase a user-selected directory. Remove only files we
+// actually copied, followed by now-empty subdirectories.
+fn remove_copies(root: &Path, files: &[PathBuf]) -> Result<(), String> {
+    let mut dirs = std::collections::BTreeSet::new();
+    let mut errors = Vec::new();
+    for rel in files {
+        if let Err(e) = fs::remove_file(root.join(rel)) {
+            if e.kind() != std::io::ErrorKind::NotFound { errors.push(e.to_string()); }
+        }
+        dirs.extend(rel.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()));
+    }
+    for dir in dirs.into_iter().rev() {
+        let _ = fs::remove_dir(root.join(dir));
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join(", ")) }
+}
+
+fn copy_and_commit(
+    source: &Path, target: &Path, files: &[PathBuf], hash: bool,
+    mut progress: impl FnMut(usize, u64), commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut copied = 0;
+    let mut bytes = 0;
+    let result = (|| {
+        for rel in files {
+            let src = source.join(rel);
+            let dst = target.join(rel);
+            let parent = dst.parent().ok_or("Invalid destination")?;
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            if !fs::canonicalize(parent).map_err(|e| e.to_string())?.starts_with(target) {
+                return Err("Destination outside the selected directory".into());
+            }
+            let meta = fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+            if !meta.is_file() { return Err("Source is no longer a regular file".into()); }
+            let tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            if hash {
+                if copy_and_hash(&src, tmp.path())? != hash_file(tmp.path())? {
+                    return Err(format!("Hash mismatch after copying {}", rel.display()));
+                }
+            } else {
+                fs::copy(&src, tmp.path()).map_err(|e| e.to_string())?;
+            }
+            if tmp.as_file().metadata().map_err(|e| e.to_string())?.len() != meta.len() {
+                return Err(format!("Size mismatch after copying {}", rel.display()));
+            }
+            tmp.persist_noclobber(&dst).map_err(|e| e.error.to_string())?;
+            copied += 1;
+            bytes += meta.len();
+            progress(copied, bytes);
+        }
+        commit()
+    })();
+    if let Err(message) = result {
+        // Remove empty parents left by an interrupted copy, without removing
+        // the user-selected target itself or any files we did not publish.
+        if let Some(rel) = files.get(copied) {
+            for parent in rel.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+                let _ = fs::remove_dir(target.join(parent));
+            }
+        }
+        if let Err(cleanup) = remove_copies(target, &files[..copied]) {
+            return Err(format!("{message}. Cleanup failed: {cleanup}"));
+        }
+        return Err(message);
+    }
+    if let Err(e) = remove_copies(source, files) {
+        eprintln!("WARN: Migration committed, old files remain: {e}");
+    }
+    // A source containing empty folders must still be usable as a target on
+    // a future move back. Never remove files added after the scan.
+    prune_empty_directories(source);
+    Ok(())
+}
+
+fn prune_empty_directories(root: &Path) {
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                prune_empty_directories(&entry.path());
+            }
+        }
+        let _ = fs::remove_dir(root);
+    }
+}
+
 /// Copies every file from the current images directory to `target_dir`,
 /// verifies each one (size or hash, per settings.migration_verify_mode),
 /// then deletes the originals only once every file has been verified.
@@ -122,6 +192,9 @@ fn best_effort_canonicalize(path: &Path) -> PathBuf {
 /// leaves the source completely untouched, and returns an error.
 #[tauri::command]
 pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> Result<(), String> {
+    let lock_state = app.state::<ImageMigrationLock>();
+    let _guard = lock_state.exclusive()?;
+    super::download_manager::check_idle_for_migration(&app).await?;
     let is_restore_to_default = target_dir.is_none();
     let target_dir = match target_dir {
         Some(t) => t,
@@ -138,6 +211,9 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
         return Err("Cannot access the current images directory — if it's on an external drive, reconnect it and try again.".to_string());
     }
 
+    if !target.is_absolute() || target.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err("Invalid target directory".into());
+    }
     if target.exists() {
         let has_entries = std::fs::read_dir(&target)
             .map_err(|e| format!("Cannot read target directory: {}", e))?
@@ -164,10 +240,10 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
         std::fs::create_dir_all(&target).map_err(|e| format!("Cannot create target directory: {}", e))?;
     }
 
-    // List files and accumulate total size in one walk (previously two separate
-    // recursive walks — dir_total_size + list_files_recursive — each traversing
-    // the entire tree). Done before the lock: it's read-only, and no concurrent
-    // migration can be running (the lock acquisition below would fail if one were).
+    let target = fs::canonicalize(&target).map_err(|e| e.to_string())?;
+    if target.starts_with(&source_canon) || source_canon.starts_with(&target) {
+        return Err("Source and target must be separate directories".into());
+    }
     let (files, total_bytes) = list_files_with_sizes(&source)?;
 
     let available = fs4::available_space(&target)
@@ -178,10 +254,6 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
             total_bytes, available
         ));
     }
-
-    // --- Acquire the lock; guaranteed to release on every exit path below ---
-    let lock_state = app.state::<ImageMigrationLock>();
-    let _guard = MigrationLockGuard::acquire(&lock_state.0)?;
 
     let verify_mode = {
         let settings_state = app.state::<super::settings::AppSettingsState>();
@@ -209,6 +281,8 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
     // GB-scale copies can take minutes. spawn_blocking moves it to the
     // blocking-thread pool so the async runtime stays responsive (P1-5).
     let app2 = app.clone();
+    let previous = source.clone();
+    let next = PathBuf::from(&target_dir);
     let result = tauri::async_runtime::spawn_blocking(move || {
         let mut copied_bytes: u64 = 0;
         let mut files_copied: usize = 0;
@@ -217,55 +291,9 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
         let pct_step = (total_bytes / 100).max(1);
         let mut last_pct = 0u64;
 
-        for (idx, rel) in files.iter().enumerate() {
-            let src_path = source.join(rel);
-            let dst_path = target.join(rel);
-
-            // Every fallible per-file operation is routed through this closure so
-            // that *any* error — mkdir, metadata read, copy, hash, or size/hash
-            // mismatch — hits the single rollback branch below, instead of some
-            // of them bypassing it via an early `?` return out of the whole
-            // function (which would leave a half-copied, no-longer-empty
-            // `target` on disk with nothing cleaned up).
-            let file_result: Result<u64, String> = (|| {
-                if let Some(parent) = dst_path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                let src_len = std::fs::metadata(&src_path).map_err(|e| e.to_string())?.len();
-
-                if verify_mode == "hash" {
-                    let src_hash = copy_and_hash(&src_path, &dst_path)?;
-                    let dst_hash = hash_file(&dst_path)?;
-                    if dst_hash != src_hash {
-                        return Err(format!("Hash mismatch after copying {}", rel.display()));
-                    }
-                } else {
-                    let copied_len = std::fs::copy(&src_path, &dst_path)
-                        .map_err(|e| format!("Failed to copy {}: {}", rel.display(), e))?;
-                    if copied_len != src_len {
-                        return Err(format!("Size mismatch after copying {}", rel.display()));
-                    }
-                }
-                Ok(src_len)
-            })();
-
-            let src_len = match file_result {
-                Ok(len) => len,
-                Err(msg) => {
-                    // Record the failure before rolling back, so the history shows
-                    // how far the copy got and why it aborted.
-                    super::migration_history::record_migration_finish(
-                        &app2, &record_id, "failed",
-                        files_copied, total_bytes, copied_bytes, Some(&msg),
-                    );
-                    let _ = std::fs::remove_dir_all(&target);
-                    return Err(msg);
-                }
-            };
-
-            copied_bytes += src_len;
-            files_copied = idx + 1;
-
+        let result = copy_and_commit(&source, &target, &files, verify_mode == "hash", |count, bytes| {
+            files_copied = count;
+            copied_bytes = bytes;
             // Throttle progress emit to ≥100ms or ≥1% — previously emitted per
             // file (thousands of IPC events on a GB-scale copy, each waking the
             // frontend's event handler). DB progress is still persisted every 50
@@ -284,43 +312,21 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
                     "phase": phase
                 }));
             }
-        }
-
-        // --- Success: persist the new setting FIRST, then delete originals ---
-        // Order matters: writing settings.json before deleting the source guarantees
-        // the app never points at a deleted directory. If the settings write fails,
-        // source is intact and settings unchanged — clean up the target copies so a
-        // retry doesn't hit "target must be empty", and return the error. If the
-        // settings write succeeds but source deletion fails, settings already
-        // points at the new (populated) directory and the leftover source is a
-        // harmless orphan — log it, don't fail the migration.
-        {
-            let settings_state = app2.state::<super::settings::AppSettingsState>();
-            let mut settings = settings_state.0.write().map_err(|e| e.to_string())?;
-            settings.custom_images_dir = if is_restore_to_default { None } else { Some(target_dir.clone()) };
-            let json = serde_json::to_string_pretty(&*settings).map_err(|e| e.to_string())?;
-            let path = app2.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
-            if let Err(e) = std::fs::write(&path, json) {
-                let err_msg = format!("Failed to persist new images directory: {}", e);
-                super::migration_history::record_migration_finish(
-                    &app2, &record_id, "failed",
-                    files_copied, total_bytes, copied_bytes, Some(&err_msg),
-                );
-                // Source untouched, settings unchanged. Clean up target copies so a
-                // retry starts fresh.
-                let _ = std::fs::remove_dir_all(&target);
-                return Err(err_msg);
-            }
-        }
-
-        // Settings persisted — the migration's primary goal (relocate the active
-        // images directory) is complete. Removing the old source is secondary; a
-        // failure here is logged but not surfaced as a migration failure, since
-        // settings already point at the new, populated directory.
-        if source.exists() {
-            if let Err(e) = std::fs::remove_dir_all(&source) {
-                eprintln!("WARN: Migration succeeded but could not remove old images dir: {}", e);
-            }
+        }, || {
+            // Resolve the new media scope before publishing settings. Any error
+            // before publication leaves the source files and live path intact.
+            app2.asset_protocol_scope().allow_directory(&target, true).map_err(|e| e.to_string())?;
+            let state = app2.state::<super::settings::AppSettingsState>();
+            state.update_at(&super::settings::settings_path(&app2)?, |s| {
+                s.custom_images_dir = if is_restore_to_default { None } else { Some(target_dir) };
+            }).map_err(|e| format!("Failed to persist new images directory: {e}"))
+        });
+        if let Err(msg) = result {
+            super::migration_history::record_migration_finish(
+                &app2, &record_id, "failed",
+                files_copied, total_bytes, copied_bytes, Some(&msg),
+            );
+            return Err(msg);
         }
 
         super::migration_history::record_migration_finish(
@@ -339,5 +345,50 @@ pub async fn migrate_images_dir(app: AppHandle, target_dir: Option<String>) -> R
     .await
     .map_err(|e| format!("migration task panicked: {}", e))?;
 
-    result
+    result?;
+    let state = app.state::<super::DownloadManagerState>();
+    state.0.lock().await.relocate(&previous, &next);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::settings::{AppSettings, AppSettingsState};
+
+    #[test]
+    fn migration_rolls_back_verified_copies_without_touching_foreign_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let source = base.join("old");
+        let target = base.join("new");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::create_dir_all(source.join("empty/thumb")).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(source.join("nested/example.jpg"), b"example").unwrap();
+        let (files, _) = list_files_with_sizes(&source).unwrap();
+        let state = AppSettingsState(std::sync::RwLock::new(AppSettings::default()));
+        let settings = base.join("settings.json");
+        state.update_at(&settings, |s| s.custom_images_dir = Some(source.display().to_string())).unwrap();
+        let before = fs::read(&settings).unwrap();
+        for hash in [false, true] {
+            let failure = copy_and_commit(&source, &target, &files, hash, |_, _| {}, || {
+                assert_eq!(fs::read(target.join("nested/example.jpg")).unwrap(), b"example");
+                fs::write(target.join("unrelated"), b"keep").unwrap();
+                state.update_at(&base, |s| s.custom_images_dir = None)
+            });
+            assert!(failure.is_err());
+            assert_eq!(fs::read(&settings).unwrap(), before);
+            assert_eq!(fs::read(source.join("nested/example.jpg")).unwrap(), b"example");
+            assert!(!target.join("nested").exists());
+            assert_eq!(fs::read(target.join("unrelated")).unwrap(), b"keep");
+        }
+        copy_and_commit(&source, &target, &files, true, |_, _| {}, || {
+            state.update_at(&settings, |s| s.custom_images_dir = Some(target.display().to_string()))
+        }).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(target.join("nested/example.jpg")).unwrap(), b"example");
+        let saved: AppSettings = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+        assert_eq!(saved.custom_images_dir, Some(target.display().to_string()));
+    }
 }

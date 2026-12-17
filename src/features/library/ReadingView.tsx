@@ -6,6 +6,7 @@ import { Calendar, ExternalLink, Image as ImageIcon, Loader2, Star } from "lucid
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ImageLightbox } from "./ImageLightbox";
+import { PostBody, safeWebUrl } from "./PostBody";
 import { PostComments } from "./PostComments";
 import { ImageGallery } from "./ImageGallery";
 import { useTranslation } from "../../lib/i18n";
@@ -123,6 +124,7 @@ export function ReadingView({ post, assets, onToggleStar }: ReadingViewProps) {
     return "📎";
   };
 
+  const sourceUrl = safeWebUrl(post.source_url);
   const safeDateString = formatPostDate(post.published_at, t.common.unknownDate);
 
   return (
@@ -143,8 +145,8 @@ export function ReadingView({ post, assets, onToggleStar }: ReadingViewProps) {
                 {safeDateString}
               </div>
               
-              {post.source_url && (
-                <a href={post.source_url} target="_blank" rel="noreferrer" className="flex items-center hover:text-foreground">
+              {sourceUrl && (
+                <a href={sourceUrl} target="_blank" rel="noopener noreferrer" className="flex items-center hover:text-foreground">
                   <ExternalLink className="h-4 w-4 mr-1.5" />
                   {t.readingView.original}
                 </a>
@@ -176,9 +178,9 @@ export function ReadingView({ post, assets, onToggleStar }: ReadingViewProps) {
             const html = inlineBody ?? fetchedBody;
             if (html) {
               return (
-                <div className="prose prose-base dark:prose-invert max-w-none mb-12 font-serif leading-relaxed [--tw-prose-links:var(--link)] [--tw-prose-invert-links:var(--link)]"
-                  dangerouslySetInnerHTML={{ __html: html }}
-                />
+                <div className="prose prose-base dark:prose-invert max-w-none mb-12 font-serif leading-relaxed [--tw-prose-links:var(--link)] [--tw-prose-invert-links:var(--link)]">
+                  <PostBody html={html} />
+                </div>
               );
             }
             if (bodyLoading) {

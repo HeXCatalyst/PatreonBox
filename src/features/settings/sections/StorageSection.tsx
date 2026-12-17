@@ -186,7 +186,7 @@ export function StorageSection({ onNavigate }: { onNavigate?: (s: 'account' | 's
       invalidateImagesDir();
       setCleared(c => !c); // reuse existing effect dependency to force a re-fetch of dataDir/usage/imagesDir
     } catch (e) {
-      setMigrationError(String(e));
+      setMigrationError(String(e) === "downloads_pending" ? t.settingsStorage.migrationPendingDownloads : String(e));
     } finally {
       setMigrating(false);
       migratingRef.current = false;

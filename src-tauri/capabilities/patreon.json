@@ -1,0 +1,82 @@
+[
+  {
+    "identifier": "auth-window-reports",
+    "local": false,
+    "windows": [
+      "auth-window"
+    ],
+    "remote": {
+      "urls": [
+        "https://www.patreon.com",
+        "https://patreon.com"
+      ]
+    },
+    "permissions": [
+      "allow-auth-window-reports"
+    ]
+  },
+  {
+    "identifier": "subscription-scraper-reports",
+    "local": false,
+    "windows": [
+      "subscription-scraper"
+    ],
+    "remote": {
+      "urls": [
+        "https://www.patreon.com",
+        "https://patreon.com"
+      ]
+    },
+    "permissions": [
+      "allow-subscription-scraper-reports"
+    ]
+  },
+  {
+    "identifier": "post-scraper-reports",
+    "local": false,
+    "windows": [
+      "post-scraper"
+    ],
+    "remote": {
+      "urls": [
+        "https://www.patreon.com",
+        "https://patreon.com"
+      ]
+    },
+    "permissions": [
+      "allow-post-scraper-reports"
+    ]
+  },
+  {
+    "identifier": "single-comment-scraper-reports",
+    "local": false,
+    "windows": [
+      "single-comment-scraper"
+    ],
+    "remote": {
+      "urls": [
+        "https://www.patreon.com",
+        "https://patreon.com"
+      ]
+    },
+    "permissions": [
+      "allow-single-comment-scraper-reports"
+    ]
+  },
+  {
+    "identifier": "comment-scraper-reports",
+    "local": false,
+    "windows": [
+      "comment-scraper"
+    ],
+    "remote": {
+      "urls": [
+        "https://www.patreon.com",
+        "https://patreon.com"
+      ]
+    },
+    "permissions": [
+      "allow-comment-scraper-reports"
+    ]
+  }
+]

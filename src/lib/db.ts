@@ -8,67 +8,73 @@ import { buildFtsMatch } from './ftsMatch';
 // Re-exported so existing importers keep working; the definitions live in ./media.
 export { mediaKindOf, type MediaKind };
 
-let dbInstance: Database | null = null;
+let ready: Promise<Database> | null = null;
 
-export async function getDb(): Promise<Database> {
-  if (!dbInstance) {
-    dbInstance = await Database.load('sqlite:patreonbox.db');
-    await dbInstance.execute("PRAGMA foreign_keys = ON").catch(() => {});
+export function getDb(): Promise<Database> {
+  // Concurrent readers must wait for the same schema checks and deduplication.
+  return ready ??= initializeLibrary().catch(error => {
+    ready = null;
+    throw error;
+  });
+}
 
-    // Schema changes belong in the versioned migrations in src-tauri/src/lib.rs.
-    // The single exception is ensurePostsColumns below: the posts.is_starred /
-    // min_cents_pledged_to_view columns were dropped from the migrations by
-    // 5fc3279 but never re-added, while code still references them, and SQLite
-    // has no ADD COLUMN IF NOT EXISTS — so a migration can't add them without
-    // breaking legacy databases. See ensurePostsColumns for the full reasoning.
+async function initializeLibrary(): Promise<Database> {
+  // The SQL plugin preloads and migrates this pool before native startup jobs.
+  const dbInstance = Database.get('sqlite:patreonbox.db');
+  await dbInstance.execute("PRAGMA foreign_keys = ON").catch(() => {});
 
-    // Self-healing cleanup: merge creator rows that point at the same Patreon
-    // creator. Patreon exposes one creator under several URL forms — /slug,
-    // /cw/slug, /c/slug, plus case and trailing-slash variants — so a plain
-    // lowercase-and-strip-slash key isn't enough (e.g. /cw/someartist and
-    // /someartist would be treated as two creators). Dedup by the extracted slug,
-    // keep the pinned/oldest row, reassign its posts, and canonicalize the
-    // survivor's profile_url to the plain form so future syncs (which now emit
-    // the plain form too) match it instead of inserting a fresh duplicate.
-    const creatorSlug = (url: string): string | null => {
-      try {
-        const parts = new URL(url).pathname.split('/').filter(Boolean);
-        const slug = (['c', 'cw'].includes(parts[0]) ? parts[1] : parts[0]) || '';
-        return slug ? slug.toLowerCase() : null;
-      } catch {
-        return null;
-      }
-    };
+  // Schema changes belong in the versioned migrations in src-tauri/src/lib.rs.
+  // The single exception is ensurePostsColumns below: the posts.is_starred /
+  // min_cents_pledged_to_view columns were dropped from the migrations by
+  // 5fc3279 but never re-added, while code still references them, and SQLite
+  // has no ADD COLUMN IF NOT EXISTS — so a migration can't add them without
+  // breaking legacy databases. See ensurePostsColumns for the full reasoning.
 
-    const creatorRows = await dbInstance.select<{
-      id: string; profile_url: string | null; is_pinned: number; created_at: string;
-    }[]>("SELECT id, profile_url, is_pinned, created_at FROM creators WHERE profile_url IS NOT NULL");
-
-    const bySlug = new Map<string, typeof creatorRows>();
-    for (const c of creatorRows) {
-      const slug = creatorSlug(c.profile_url!);
-      if (!slug) continue;
-      if (!bySlug.has(slug)) bySlug.set(slug, []);
-      bySlug.get(slug)!.push(c);
+  // Self-healing cleanup: merge creator rows that point at the same Patreon
+  // creator. Patreon exposes one creator under several URL forms — /slug,
+  // /cw/slug, /c/slug, plus case and trailing-slash variants — so a plain
+  // lowercase-and-strip-slash key isn't enough (e.g. /cw/someartist and
+  // /someartist would be treated as two creators). Dedup by the extracted slug,
+  // keep the pinned/oldest row, reassign its posts, and canonicalize the
+  // survivor's profile_url to the plain form so future syncs (which now emit
+  // the plain form too) match it instead of inserting a fresh duplicate.
+  const creatorSlug = (url: string): string | null => {
+    try {
+      const parts = new URL(url).pathname.split('/').filter(Boolean);
+      const slug = (['c', 'cw'].includes(parts[0]) ? parts[1] : parts[0]) || '';
+      return slug ? slug.toLowerCase() : null;
+    } catch {
+      return null;
     }
-    for (const [slug, group] of bySlug) {
-      group.sort((a, b) => b.is_pinned - a.is_pinned || a.created_at.localeCompare(b.created_at));
-      const keep = group[0];
-      for (const dup of group.slice(1)) {
-        await dbInstance.execute("UPDATE posts SET creator_id = ? WHERE creator_id = ?", [keep.id, dup.id]);
-        await dbInstance.execute("DELETE FROM creators WHERE id = ?", [dup.id]);
-      }
-      const canonical = `https://www.patreon.com/${slug}`;
-      if (keep.profile_url !== canonical) {
-        await dbInstance.execute("UPDATE creators SET profile_url = ? WHERE id = ?", [canonical, keep.id]);
-      }
-    }
+  };
 
-    // Heal the posts.is_starred / min_cents_pledged_to_view drift. Runs after
-    // Database.load, so migrations v1–v13 have already applied; idempotent on
-    // legacy databases that already carry the columns. See ensurePostsColumns.
-    await ensurePostsColumns(dbInstance);
+  const creatorRows = await dbInstance.select<{
+    id: string; profile_url: string | null; is_pinned: number; created_at: string;
+  }[]>("SELECT id, profile_url, is_pinned, created_at FROM creators WHERE profile_url IS NOT NULL");
+
+  const bySlug = new Map<string, typeof creatorRows>();
+  for (const c of creatorRows) {
+    const slug = creatorSlug(c.profile_url!);
+    if (!slug) continue;
+    if (!bySlug.has(slug)) bySlug.set(slug, []);
+    bySlug.get(slug)!.push(c);
   }
+  for (const [slug, group] of bySlug) {
+    group.sort((a, b) => b.is_pinned - a.is_pinned || a.created_at.localeCompare(b.created_at));
+    const keep = group[0];
+    for (const dup of group.slice(1)) {
+      await dbInstance.execute("UPDATE posts SET creator_id = ? WHERE creator_id = ?", [keep.id, dup.id]);
+      await dbInstance.execute("DELETE FROM creators WHERE id = ?", [dup.id]);
+    }
+    const canonical = `https://www.patreon.com/${slug}`;
+    if (keep.profile_url !== canonical) {
+      await dbInstance.execute("UPDATE creators SET profile_url = ? WHERE id = ?", [canonical, keep.id]);
+    }
+  }
+
+  // Heal the posts.is_starred / min_cents_pledged_to_view drift after the
+  // versioned migrations. Legacy databases may already have these columns.
+  await ensurePostsColumns(dbInstance);
   return dbInstance;
 }
 

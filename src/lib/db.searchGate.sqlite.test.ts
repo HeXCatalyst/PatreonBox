@@ -26,8 +26,8 @@ import {
  * index stays hands-off (lazy creation).
  */
 
-const mocks = vi.hoisted(() => ({ load: vi.fn(), invoke: vi.fn() }));
-vi.mock("@tauri-apps/plugin-sql", () => ({ default: { load: mocks.load } }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), invoke: vi.fn() }));
+vi.mock("@tauri-apps/plugin-sql", () => ({ default: { get: mocks.get } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 let sqlite: DatabaseSync;
@@ -46,7 +46,7 @@ beforeEach(async () => {
       VALUES('c1','patreon','Example Creator','test','test');`);
   // The sql plugin is mocked onto the real database: every select/execute the
   // production code issues runs as real SQLite.
-  mocks.load.mockResolvedValue({
+  mocks.get.mockReturnValue({
     select: async (q: string, params: any[] = []) => sqlite.prepare(q).all(...params),
     execute: async (q: string, params: any[] = []) => sqlite.prepare(q).run(...params),
   });

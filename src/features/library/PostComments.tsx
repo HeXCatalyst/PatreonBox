@@ -1,3 +1,4 @@
+import { safeWebUrl } from "./PostBody";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useState } from "react";
 import { MessageSquare, RefreshCw, Loader2 } from "lucide-react";
@@ -86,9 +87,9 @@ export function PostComments({ postId }: PostCommentsProps) {
       <div className="flex items-baseline gap-2 mb-1">
         {/* Linked only when the API gave us a profile URL; otherwise plain text,
             so a missing link never renders as a dead anchor. */}
-        {c.author_url ? (
+        {safeWebUrl(c.author_url) ? (
           <a
-            href={c.author_url}
+            href={safeWebUrl(c.author_url)}
             target="_blank"
             rel="noreferrer noopener"
             className="text-sm font-medium hover:text-primary hover:underline transition-colors"

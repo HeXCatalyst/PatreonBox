@@ -44,7 +44,7 @@ import {
 // Hoisted: vi.mock factories are lifted above every import, so the state they
 // close over must exist before any of them run.
 const mocks = vi.hoisted(() => ({
-  // The FakeDb the mocked Database.load hands to getDb().
+  // The FakeDb the mocked Database.get hands to getDb().
   db: null as unknown,
   // First argument of every invoke() call, in call order.
   invokeCommands: [] as string[],
@@ -54,9 +54,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@tauri-apps/plugin-sql", () => ({
-  // db.ts only ever calls Database.load('sqlite:patreonbox.db'); point it at
+  // db.ts only ever calls Database.get('sqlite:patreonbox.db'); point it at
   // whatever FakeDb the current case installed.
-  default: { load: async () => mocks.db },
+  default: { get: () => mocks.db },
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({

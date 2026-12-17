@@ -3,18 +3,8 @@
   "identifier": "default",
   "description": "Capability for the main window",
   "windows": [
-    "main",
-    "auth-window",
-    "subscription-scraper",
-    "scraper-window",
-    "post-scraper"
+    "main"
   ],
-  "remote": {
-    "urls": [
-      "https://*.patreon.com",
-      "https://patreon.com"
-    ]
-  },
   "permissions": [
     "core:default",
     "core:window:default",
@@ -24,11 +14,17 @@
     {
       "identifier": "opener:allow-open-path",
       "allow": [
-        { "path": "$APPDATA" },
-        { "path": "$APPDATA/**" }
+        {
+          "path": "$APPDATA"
+        },
+        {
+          "path": "$APPDATA/**"
+        }
       ]
     },
-    "sql:default",
-    "sql:allow-execute"
+    "sql:allow-select",
+    "sql:allow-execute",
+    "core:window:allow-set-fullscreen",
+    "local-library"
   ]
 }

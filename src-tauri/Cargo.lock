@@ -4875,6 +4875,7 @@ dependencies = [
  "tauri-plugin-sql",
  "tauri-runtime",
  "tauri-utils",
+ "tempfile",
  "tokio",
  "trash",
  "url",

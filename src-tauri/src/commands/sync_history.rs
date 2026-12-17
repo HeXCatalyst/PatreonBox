@@ -147,15 +147,9 @@ pub fn get_unseen_failed_count(app: AppHandle) -> Result<i64, String> {
 pub fn mark_sync_runs_seen(app: AppHandle) -> Result<(), String> {
     let now = chrono::Utc::now().to_rfc3339();
     let state = app.state::<super::settings::AppSettingsState>();
-    let settings = {
-        let mut s = state.0.write().map_err(|e| e.to_string())?;
+    state.update_at(&super::settings::settings_path(&app)?, |s| {
         s.last_seen_sync_runs_at = now;
-        s.clone()
-    };
-    // Persist to settings.json so the dot stays cleared across restarts.
-    let path = app.path().app_data_dir().map_err(|e| e.to_string())?.join("settings.json");
-    let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| e.to_string())?;
+    })?;
     let _ = app.emit("sync-runs-changed", ());
     Ok(())
 }

@@ -117,6 +117,16 @@ impl DownloadManager {
             cached_cookie: None,
         }
     }
+    // Completed and failed jobs retain absolute paths even when no workers
+    // are running. Registration retries must use the newly committed root.
+    pub(super) fn relocate(&mut self, previous: &std::path::Path, next: &std::path::Path) {
+        for entry in self.entries.values_mut() {
+            if let Ok(rel) = entry.dest.strip_prefix(previous) {
+                entry.dest = next.join(rel);
+            }
+        }
+    }
+
     fn snapshot(&self) -> Vec<DownloadJob> {
         self.order.iter().filter_map(|id| self.entries.get(id)).map(|e| e.job.clone()).collect()
     }
@@ -153,6 +163,19 @@ const REGISTRATION_CLAIM_LEASE: Duration = Duration::from_secs(60);
 pub struct DownloadManagerState(pub Arc<Mutex<DownloadManager>>);
 impl DownloadManagerState {
     pub fn new() -> Self { DownloadManagerState(Arc::new(Mutex::new(DownloadManager::new()))) }
+}
+
+// Migration holds the exclusive guard before this check. Enqueue checks the
+// guard under the queue mutex, so no worker can start against an obsolete root.
+pub(super) async fn check_idle_for_migration(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<DownloadManagerState>();
+    let m = state.0.lock().await;
+    if m.active > 0 || !m.registering.is_empty() || m.entries.values().any(|entry| {
+        matches!(entry.job.status.as_str(), "queued" | "downloading" | "paused")
+    }) {
+        return Err("downloads_pending".into());
+    }
+    Ok(())
 }
 
 /// Where a download's in-progress bytes live.
@@ -272,6 +295,7 @@ async fn start_downloads_inner(
     // downloads. None = every post.
     max_posts: Option<u32>,
 ) -> Result<Vec<String>, String> {
+    super::image_migration::check_not_migrating(&app)?;
     // Collect the assets to enqueue synchronously (rusqlite is !Send).
     struct Row { id: String, creator_id: String, source_url: String, local_path: String, file_name: String }
     let rows: Vec<Row> = {
@@ -358,16 +382,23 @@ async fn start_downloads_inner(
         mapped.filter_map(|r| r.ok()).collect()
     };
 
+    let root = super::file_ops::images_dir(&app)?;
+    let planned = rows.into_iter().map(|row| {
+        let rel = row.local_path.strip_prefix("images/").unwrap_or(&row.local_path);
+        let dest = super::file_ops::checked_media_path(&root, rel)?;
+        Ok::<_, String>((row, dest))
+    }).collect::<Result<Vec<_>, _>>()?;
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
     let mut added: Vec<String> = Vec::new();
     {
         let mut m = mgr_arc.lock().await;
-        for row in rows {
+        super::image_migration::check_not_migrating(&app)?;
+        if root != super::file_ops::images_dir(&app)? { return Err("Images directory changed".into()); }
+        for (row, dest) in planned {
             // Skip assets already tracked as queued/downloading.
             if let Some(e) = m.entries.get(&row.id) {
                 if e.job.status == "queued" || e.job.status == "downloading" { continue; }
             }
-            let dest = super::file_ops::asset_full_path(&app, &row.local_path)?;
             let job = DownloadJob {
                 asset_id: row.id.clone(),
                 creator_id: row.creator_id,
@@ -820,6 +851,8 @@ fn with_restore_note(message: String, count: usize, restore_note: Option<String>
 /// work for bytes we already have.
 #[tauri::command]
 pub async fn retry_download(app: AppHandle, asset_id: String) -> Result<(), String> {
+    let lock = app.state::<super::ImageMigrationLock>();
+    let _guard = lock.shared()?;
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
 
     let plan = {
@@ -1088,6 +1121,8 @@ fn read_asset_failure(app: &AppHandle, asset_id: &str) -> (Option<String>, Optio
 /// the number.
 #[tauri::command]
 pub async fn retry_all_failed(app: AppHandle, creator_id: Option<String>) -> Result<RetryAllOutcome, String> {
+    let lock = app.state::<super::ImageMigrationLock>();
+    let _guard = lock.shared()?;
     let mgr_arc = app.state::<DownloadManagerState>().0.clone();
     let db_failed = read_failed_assets(&app, creator_id.as_deref());
     let plan = {
@@ -1898,6 +1933,9 @@ async fn download_streaming(
     }
 
     let tmp = part_path(dest);
+    if tmp.is_symlink() {
+        return DlOutcome::LocalError("Invalid partial download path".into());
+    }
     // Never trust `resume_from` past what's actually on disk: the file may have
     // been truncated or removed since it was recorded.
     let on_disk = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
@@ -3095,6 +3133,22 @@ mod tests {
     /// T6 — "retry all failed" covers both places a failure can live: the
     /// database's rows and the resident queue's registration failures that never
     /// got a record written. It dedupes the two, and keeps the creator scope.
+    #[test]
+    fn registration_retries_follow_the_committed_library_location() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        let mut m = DownloadManager::new();
+        let entry = job_entry("a", "c", &old.join("c/example.jpg"), "failed",
+            Some(error_kind::REGISTRATION_FAILED));
+        m.order.push("a".into());
+        m.entries.insert("a".into(), entry);
+        m.relocate(&old, &new);
+        let plan = plan_retry_one(&m, "a", None, &|_| None);
+        assert_eq!(plan.route, RetryRoute::Registration);
+        assert_eq!(plan.dest, Some(new.join("c/example.jpg")));
+    }
+
     #[test]
     fn plan_retry_all_merges_the_queue_and_the_database_without_double_counting() {
         let env = Env::new("t6");

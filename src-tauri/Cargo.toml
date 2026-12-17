@@ -37,6 +37,7 @@ url = "2.5"
 fastrand = "2"
 fs4 = "1"
 trash = "5"
+tempfile = "3"
 sysinfo = "0.32"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 # Lossy WebP encoder. The `image` crate's built-in WebP encoder is

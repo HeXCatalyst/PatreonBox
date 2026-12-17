@@ -554,6 +554,36 @@ mod tests {
     }
 
     #[test]
+    fn library_cleanup_removes_orphans_and_rejects_late_backfills() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        for migration in crate::library_migrations() {
+            conn.execute_batch(migration.sql).unwrap();
+            if migration.version == 16 {
+                conn.execute_batch("
+                    INSERT INTO creators(id,source_key,name,created_at,updated_at)
+                        VALUES ('c1','patreon','Example','t','t'),('c2','patreon','Other','t','t');
+                    INSERT INTO posts(id,creator_id,source_key,title,created_at,updated_at)
+                        VALUES ('101','c1','patreon','One','t','t'),('102','c2','patreon','Two','t','t');
+                    INSERT INTO comments(id,post_id) VALUES ('orphan','gone');
+                ").unwrap();
+                save_comment_pages(&conn, "101", &[comment_page("first")]).unwrap();
+                save_comment_pages(&conn, "102", &[comment_page("second")]).unwrap();
+            }
+        }
+        let ids = || conn.prepare("SELECT id FROM comments ORDER BY id").unwrap()
+            .query_map([], |row| row.get::<_, String>(0)).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(ids(), ["first", "second"]);
+        conn.execute("DELETE FROM posts WHERE creator_id='c1'", []).unwrap();
+        assert_eq!(ids(), ["second"]);
+        assert!(save_comment_pages(&conn, "101", &[comment_page("late")]).is_err());
+        assert_eq!(ids(), ["second"]);
+        conn.execute("DELETE FROM posts", []).unwrap();
+        assert!(ids().is_empty());
+    }
+
+    #[test]
     fn successful_empty_comments_are_persisted_and_survive_post_updates() {
         let conn = cache_db();
         assert_eq!(fetched_at(&conn), None);

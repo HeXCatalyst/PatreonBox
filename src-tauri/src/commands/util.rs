@@ -61,7 +61,14 @@ fn apply_pm_mark(text: String, mark: &serde_json::Value) -> String {
                 .and_then(|a| a.get("href"))
                 .and_then(|h| h.as_str())
                 .unwrap_or("#");
-            format!("<a href=\"{}\" target=\"_blank\">{}</a>", href, text)
+            let Ok(url) = url::Url::parse(href) else { return text; };
+            if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none()
+                || !url.username().is_empty() || url.password().is_some()
+            {
+                return text;
+            }
+            format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
+                html_escape(url.as_str()), text)
         }
         _ => text,
     }
@@ -274,4 +281,23 @@ pub fn open_db(app: &AppHandle) -> Result<rusqlite::Connection, String> {
     )
     .map_err(|e| format!("Failed to set database pragmas: {}", e))?;
     Ok(conn)
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::prosemirror_to_html;
+
+    #[test]
+    fn post_links_only_emit_escaped_web_urls() {
+        let render = |href: &str| prosemirror_to_html(&serde_json::json!({
+            "type": "text", "text": "A & B", "marks": [{"type":"link","attrs":{"href":href}}]
+        }));
+        for href in ["javascript:ignored", "file:///sample", "data:text/plain,hi", "https://u:p@example.invalid"] {
+            assert_eq!(render(href), "A &amp; B");
+        }
+        let html = render("https://example.invalid/?a=1&b=2");
+        assert!(html.contains("href=\"https://example.invalid/?a=1&amp;b=2\""));
+        assert!(html.contains("rel=\"noopener noreferrer\""));
+        assert!(!render("https://example.invalid/\" title=\"x").contains(" title=\""));
+    }
 }

@@ -243,6 +243,9 @@ export interface Translations {
     deleteSelected: string;
     deleteConfirmTitle: (n: number) => string;
     deleteConfirmDesc: string;
+    deletePermanent: string;
+    deleteFailed: string;
+    deletePartial: (cleared: number, files: number, records: number, thumbs: number) => string;
   };
   selfCheck: {
     heading: string;
@@ -407,6 +410,7 @@ export interface Translations {
     migrationVerifying: string;
     migrationDone: string;
     migrationFailed: (msg: string) => string;
+    migrationPendingDownloads: string;
     verifyModeLabel: string;
     verifyModeSize: string;
     verifyModeHash: string;
@@ -729,7 +733,10 @@ const zh: Translations = {
     selectedCount: (n) => `已选 ${n} 张`,
     deleteSelected: '删除',
     deleteConfirmTitle: (n) => `删除 ${n} 张图片?`,
-    deleteConfirmDesc: '将从磁盘移除这些图片文件(按设置移入废纸篓或直接删除),之后可随时重新下载。',
+    deleteConfirmDesc: '将把所选文件移入废纸篓。移入失败的文件会保留在原处。',
+    deletePermanent: '将永久删除所选文件，无法从废纸篓恢复。',
+    deleteFailed: '未能完成删除。请检查文件、删除设置和资料库状态。',
+    deletePartial: (n, f, d, t) => `已清理 ${n} 项。文件操作失败 ${f} 项，资料库记录异常 ${d} 项，缩略图清理失败 ${t} 项。`,
   },
   selfCheck: {
     heading: '运行自检',
@@ -894,6 +901,7 @@ const zh: Translations = {
     migrationVerifying: '正在校验文件…',
     migrationDone: '迁移完成',
     migrationFailed: (msg) => `迁移失败：${msg}`,
+    migrationPendingDownloads: '请先完成或取消下载队列中的任务，包括已暂停的任务，然后重试迁移。',
     verifyModeLabel: '校验模式',
     verifyModeSize: '大小对比',
     verifyModeHash: '完整 Hash 校验',
@@ -1216,7 +1224,10 @@ const en: Translations = {
     selectedCount: (n) => `${n} selected`,
     deleteSelected: 'Delete',
     deleteConfirmTitle: (n) => `Delete ${n} image${n === 1 ? '' : 's'}?`,
-    deleteConfirmDesc: 'The image files will be removed from disk (moved to Trash or deleted, per your settings) and can be re-downloaded anytime.',
+    deleteConfirmDesc: 'Move the selected files to Trash. Files that cannot be moved will be kept in place.',
+    deletePermanent: 'Permanently delete the selected files. They cannot be recovered from Trash.',
+    deleteFailed: 'Deletion did not finish. Check the files, delete mode and library status.',
+    deletePartial: (n, f, d, t) => `Cleared ${n}. File operations failed for ${f}, library records failed for ${d}, and thumbnail cleanup failed for ${t}.`,
   },
   selfCheck: {
     heading: 'Self-Check',
@@ -1381,6 +1392,7 @@ const en: Translations = {
     migrationVerifying: 'Verifying files…',
     migrationDone: 'Migration complete',
     migrationFailed: (msg) => `Migration failed: ${msg}`,
+    migrationPendingDownloads: 'Finish or cancel pending downloads, including paused jobs, before moving the library.',
     verifyModeLabel: 'Verification Mode',
     verifyModeSize: 'Size comparison',
     verifyModeHash: 'Full hash verification',

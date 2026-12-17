@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 
-const bridge = vi.hoisted(() => ({ load: vi.fn() }));
-vi.mock('@tauri-apps/plugin-sql', () => ({ default: { load: bridge.load } }));
+const bridge = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('@tauri-apps/plugin-sql', () => ({ default: { get: bridge.get } }));
 
 describe('comment backfill selection with real SQLite', () => {
   let sqlite: DatabaseSync;
@@ -23,7 +23,7 @@ describe('comment backfill selection with real SQLite', () => {
     `);
     // Only the Tauri transport is replaced. Production getDb and both query
     // functions execute their actual SQL on SQLite, including schema healing.
-    bridge.load.mockResolvedValue({
+    bridge.get.mockReturnValue({
       select: async (sql: string, params: SQLInputValue[] = []) => sqlite.prepare(sql).all(...params),
       execute: async (sql: string, params: SQLInputValue[] = []) => sqlite.prepare(sql).run(...params),
     });

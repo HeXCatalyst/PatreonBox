@@ -33,9 +33,8 @@ fn apply_debug_output_mode(mode: &str, app_data_dir: &std::path::Path) {
 #[cfg(not(unix))]
 fn apply_debug_output_mode(_mode: &str, _app_data_dir: &std::path::Path) {}
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    let migrations = vec![
+fn library_migrations() -> Vec<Migration> {
+    vec![
         Migration {
             version: 1,
             description: "create_initial_tables",
@@ -235,7 +234,22 @@ pub fn run() {
             sql: include_str!("../migrations/00016_comment_fetch_state.sql"),
             kind: MigrationKind::Up,
         },
-    ];
+        Migration {
+            version: 17,
+            description: "cascade_post_comment_cleanup",
+            sql: include_str!("../migrations/00017_comment_ownership.sql"),
+            kind: MigrationKind::Up,
+        },
+    ]
+}
+
+fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let migrations = library_migrations();
 
     tauri::Builder::default()
         .setup(|app| {
@@ -261,6 +275,7 @@ pub fn run() {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| app_data_dir.join("images"));
             std::fs::create_dir_all(&images_dir).unwrap_or_default();
+            app.asset_protocol_scope().allow_directory(&images_dir, true)?;
 
             // debug_output_mode only takes effect while developer mode is on; when
             // it's off, output behaves as the default ("inherit") regardless of the
@@ -290,12 +305,11 @@ pub fn run() {
             };
             app.manage(commands::AccountInfoState(std::sync::RwLock::new(account_info)));
 
+            // The SQL plugin preloads the library and runs migrations before setup.
             // Reap any orphaned 'running' image-migration record left by a
             // process that died mid-migration (the migration lock is process-
             // wide, so no live migration can survive a restart). Best-effort:
-            // open_db / the UPDATE silently no-op if the table doesn't exist yet
-            // (first launch, before the SQL plugin has applied v14) — and on a
-            // fresh DB there are no orphaned records anyway.
+            // the history table may be unavailable if the disk is offline.
             commands::migration_history::cleanup_orphan_runs(app.handle());
 
             // Upgrade the FTS search index to the current trigger form if an older
@@ -318,12 +332,9 @@ pub fn run() {
                 // (idempotent, skips existing thumbs). Persist immediately so
                 // the flag survives even if backfill is still in flight.
                 if let Some(state) = app.try_state::<commands::AppSettingsState>() {
-                    if let Ok(mut s) = state.0.write() {
+                    let _ = state.update_at(&app_data_dir.join("settings.json"), |s| {
                         s.thumbs_backfilled = true;
-                        let json = serde_json::to_string_pretty(&*s).unwrap_or_default();
-                        let path = app_data_dir.join("settings.json");
-                        let _ = std::fs::write(&path, json);
-                    }
+                    });
                 }
                 let _ = commands::thumbnails::backfill_thumbnails(app.handle().clone());
             }
@@ -339,9 +350,7 @@ pub fn run() {
         .manage(commands::ImageDownloadCancelFlag(
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))
         ))
-        .manage(commands::ImageMigrationLock(
-            std::sync::atomic::AtomicBool::new(false)
-        ))
+        .manage(commands::ImageMigrationLock::default())
         .manage(commands::DownloadManagerState::new())
         .plugin(SqlBuilder::default().add_migrations("sqlite:patreonbox.db", migrations).build())
         .plugin(tauri_plugin_opener::init())
@@ -414,6 +423,50 @@ pub fn run() {
             commands::search::rebuild_search_index,
             commands::search::refresh_search_index,
         ])
-        .run(tauri::generate_context!())
+        .run(app_context())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use tauri::ipc::Origin;
+
+    #[test]
+    fn only_local_main_can_access_the_library_and_each_remote_window_can_only_report_its_data() {
+        let mut context = super::app_context();
+        let acl = context.runtime_authority_mut();
+        let patreon = Origin::Remote { url: "https://www.patreon.com/home".parse().unwrap() };
+        let other = Origin::Remote { url: "https://example.invalid/".parse().unwrap() };
+        let allowed = |label: &str, cmd: &str, origin: &Origin| {
+            acl.resolve_access(cmd, label, label, origin).is_some()
+        };
+        let windows = [
+            ("auth-window", "report_account_info"),
+            ("auth-window", "trigger_login_success"),
+            ("subscription-scraper", "report_scraped_subscriptions"),
+            ("post-scraper", "report_scraped_posts_progress"),
+            ("post-scraper", "report_scraped_post_page"),
+            ("post-scraper", "report_scraped_posts_raw"),
+            ("single-comment-scraper", "report_post_comments"),
+            ("comment-scraper", "report_bulk_comments"),
+        ];
+        // Only the preloaded library is needed. No webview should open a new database.
+        assert!(!allowed("main", "plugin:sql|load", &Origin::Local));
+        for (window, report) in windows {
+            assert!(!allowed(window, "plugin:sql|load", &patreon));
+            for cmd in ["plugin:sql|execute", "plugin:sql|select",
+                        "plugin:dialog|open", "clear_all_data", "read_settings", "write_settings",
+                        "migrate_images_dir", "delete_downloaded_assets", "open_asset_in_system"] {
+                assert!(!allowed(window, cmd, &patreon), "{window} must not have {cmd}");
+                assert!(!allowed("main", cmd, &patreon));
+                assert!(allowed("main", cmd, &Origin::Local), "missing local {cmd}");
+            }
+            assert!(allowed(window, report, &patreon), "missing {report}");
+            assert!(!allowed(window, report, &other));
+            assert!(!allowed(window, report, &Origin::Local));
+            for (other_window, cmd) in windows {
+                assert_eq!(allowed(window, cmd, &patreon), window == other_window);
+            }
+        }
+    }
 }
