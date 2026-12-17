@@ -240,6 +240,12 @@ fn library_migrations() -> Vec<Migration> {
             sql: include_str!("../migrations/00017_comment_ownership.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 18,
+            description: "reading_activity",
+            sql: include_str!("../migrations/00018_reading_activity.sql"),
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -366,6 +372,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::library::library_query,
+            commands::reading::update_reading,
             commands::library::library_status,
             commands::library::preview_library_transfer,
             commands::library::run_library_transfer,

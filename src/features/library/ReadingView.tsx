@@ -12,6 +12,7 @@ import { ImageGallery } from "./ImageGallery";
 import { useTranslation } from "../../lib/i18n";
 import { buildAssetUrl, useImagesDir } from "../../lib/assetUrl";
 import { mediaKindOfAsset } from "../../lib/media";
+import { useReadingSession } from "../reading/useReadingSession";
 import { getPostBody } from "../../lib/db";
 
 interface ReadingViewProps {
@@ -32,8 +33,6 @@ function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleLightboxClose = useCallback(() => setLightboxIndex(null), []);
-
   const showToast = useCallback((msg: string) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(msg);
@@ -48,9 +47,11 @@ function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
   // that didn't go through the trimmed list query).
   const inlineBody = post?.content_rendered_html || post?.content_raw || null;
   const [fetchedBody, setFetchedBody] = useState<string | null>(null);
-  const [bodyLoading, setBodyLoading] = useState(false);
+  const [bodyLoading, setBodyLoading] = useState(!!post && !inlineBody);
+  const [bodyFailed, setBodyFailed] = useState(false);
   useEffect(() => {
     setFetchedBody(null);
+    setBodyFailed(false);
     if (!post || inlineBody) { setBodyLoading(false); return; }
     let cancelled = false;
     setBodyLoading(true);
@@ -61,7 +62,7 @@ function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
           setBodyLoading(false);
         }
       })
-      .catch(() => { if (!cancelled) setBodyLoading(false); });
+      .catch(() => { if (!cancelled) { setBodyLoading(false); setBodyFailed(true); } });
     return () => { cancelled = true; };
     // inlineBody is derived from post; depending on post?.id + inlineBody covers
     // both "opened a different post" and "fell back to inline (demo)".
@@ -100,6 +101,13 @@ function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
     return { videoAssets: video, imageAssets: image, audioAssets: audio, fileAssets: file, downloadedImages: downloaded };
   }, [assets, publishedAt]);
 
+  const session = useReadingSession(post, imageAssets, downloadedImages,
+    !bodyLoading && !bodyFailed && (!post?.has_assets || assets.length > 0), setLightboxIndex);
+  const handleLightboxClose = () => {
+    setLightboxIndex(null);
+    session.flush();
+  };
+
   if (!post) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 bg-card text-muted-foreground text-center">
@@ -134,7 +142,7 @@ function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
 
   return (
     <div className="flex-1 flex flex-col h-full bg-card overflow-hidden relative reading-glow">
-      <ScrollArea className="flex-1">
+      <ScrollArea ref={session.scroll} onScroll={session.onScroll} className="flex-1">
         <div className="p-8 w-full">
           {/* Text keeps a comfortable reading measure; the media panel below
               breaks out wider (esp. in the roomy Workbench canvas). */}
@@ -175,6 +183,7 @@ function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
                 </button>
               )}
             </div>
+            {session.controls}
           </div>
           
           <Separator className="mb-8" />
@@ -358,6 +367,7 @@ function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
             </div>
           )}
 
+          <div ref={session.end} aria-hidden />
           <PostComments postId={post.id} />
         </div>
       </ScrollArea>
@@ -366,6 +376,7 @@ function PostReader({ post, assets, onToggleStar }: ReadingViewProps) {
           images={downloadedImages}
           initialIndex={lightboxIndex}
           onClose={handleLightboxClose}
+          onImageLoaded={session.imageLoaded}
           onSaveSuccess={() => showToast(t.readingView.savedToDownloads)}
         />
       )}

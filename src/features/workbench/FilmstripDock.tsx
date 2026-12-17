@@ -1,4 +1,5 @@
-import { Asset } from "../../types/db";
+import { ReadingBadge } from "../reading/ReadingControls";
+import { Asset, Post } from "../../types/db";
 import { Image as ImageIcon } from "lucide-react";
 import { memo, useEffect, useRef, type ReactNode } from "react";
 import { ThumbWithFallback } from "../library/ThumbWithFallback";
@@ -10,6 +11,8 @@ import { ThumbWithFallback } from "../library/ThumbWithFallback";
  * (`getPostIndex`) and the canvas fetches whichever post is opened.
  */
 export interface FilmstripPost {
+  read_state?: Post["read_state"];
+  reading_hint?: string | null;
   id: string;
   title: string;
 }
@@ -69,7 +72,7 @@ const FilmstripCell = memo(function FilmstripCell({
       style={{ contentVisibility: "auto", containIntrinsicSize: "96px 84px" }}
       className="w-24 flex-shrink-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
     >
-      <div className={`h-[62px] rounded-md overflow-hidden border grid place-items-center bg-muted/40 ${active ? "ring-2 ring-primary border-transparent" : "border-border"}`}>
+      <div className={`relative h-[62px] rounded-md overflow-hidden border grid place-items-center bg-muted/40 ${active ? "ring-2 ring-primary border-transparent" : "border-border"}`}>
         {asset ? (
           <ThumbWithFallback
             imagesDir={imagesDir}
@@ -80,6 +83,7 @@ const FilmstripCell = memo(function FilmstripCell({
         ) : (
           <ImageIcon className="h-4 w-4 text-muted-foreground/50" />
         )}
+        <ReadingBadge post={post} overlay />
       </div>
       <div className={`text-[10.5px] mt-1 truncate ${active ? "text-foreground" : "text-muted-foreground"}`}>
         {post.title || "Untitled"}

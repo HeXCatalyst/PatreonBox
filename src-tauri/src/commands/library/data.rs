@@ -16,7 +16,8 @@ const TABLES: [&str; 6] = [
     "assets",
     "sync_runs",
 ];
-pub(super) const SCHEMA: i64 = 17;
+pub(super) const SCHEMA: i64 = 18;
+const ACTIVITY: &str = "reading_activity";
 const PREFS: &[&str] = &[
     "view_preferences",
     "default_max_posts",
@@ -148,11 +149,11 @@ fn columns(db: &Connection, table: &str) -> Result<Vec<String>> {
 
 // Each header describes one table, including empty tables. The key order is
 // independent of when legacy installations added the two healed columns.
-pub(super) fn export(db: &Connection, file: File, job: &Job) -> Result<()> {
+pub(super) fn export(db: &Connection, file: File, job: &Job, include_activity: bool) -> Result<()> {
     let canonical = Connection::open_in_memory()?;
     schema(&canonical)?;
     let mut out = BufWriter::new(file);
-    for table in TABLES {
+    for table in TABLES.into_iter().chain([ACTIVITY]) {
         let cols = columns(&canonical, table)?;
         ensure!(
             columns(db, table)? == cols,
@@ -160,6 +161,10 @@ pub(super) fn export(db: &Connection, file: File, job: &Job) -> Result<()> {
         );
         serde_json::to_writer(&mut out, &(table, &cols))?;
         writeln!(out)?;
+        if table == ACTIVITY && !include_activity {
+            writeln!(out, "null")?;
+            continue;
+        }
         let mut q = db.prepare(&format!("SELECT {} FROM {table}", cols.join(",")))?;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
@@ -201,7 +206,13 @@ pub(super) fn export(db: &Connection, file: File, job: &Job) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn import(db: &mut Connection, file: File, job: &Job, live: &Path) -> Result<()> {
+pub(super) fn import(
+    db: &mut Connection,
+    file: File,
+    job: &Job,
+    live: &Path,
+    version: i64,
+) -> Result<()> {
     schema(db)?;
     // Only the local, already migrated installation supplies sqlx checksums.
     db.execute(
@@ -220,7 +231,12 @@ pub(super) fn import(db: &mut Connection, file: File, job: &Job, live: &Path) ->
     )?;
     let tx = db.transaction()?;
     let mut lines = BufReader::new(file).lines();
-    for table in TABLES {
+    // V17 has exactly the six original tables and no reading metadata.
+    ensure!(matches!(version, 17 | SCHEMA), "Unsupported backup schema");
+    for table in TABLES
+        .into_iter()
+        .chain((version == SCHEMA).then_some(ACTIVITY))
+    {
         let cols = columns(&tx, table)?;
         let header: (String, Vec<String>) =
             serde_json::from_str(&lines.next().context("Incomplete library")??)?;
@@ -259,6 +275,14 @@ pub(super) fn import(db: &mut Connection, file: File, job: &Job, live: &Path) ->
         }
     }
     ensure!(lines.next().is_none(), "Trailing library data");
+    ensure!(
+        !tx.prepare(
+            "SELECT 1 FROM reading_activity r JOIN assets a ON a.id=r.asset_id
+        WHERE a.post_id <> r.post_id LIMIT 1"
+        )?
+        .exists([])?,
+        "Invalid reading position"
+    );
     tx.commit()?;
     check(db)
 }

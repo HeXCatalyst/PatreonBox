@@ -12,10 +12,11 @@ interface ImageLightboxProps {
   initialIndex: number;  // index of the image that was clicked
   onClose: () => void;
   onIndexChange?: (index: number) => void;
+  onImageLoaded?: (asset: Asset) => void;
   onSaveSuccess?: () => void;
 }
 
-export function ImageLightbox({ images, initialIndex, onClose, onIndexChange, onSaveSuccess }: ImageLightboxProps) {
+export function ImageLightbox({ images, initialIndex, onClose, onIndexChange, onImageLoaded, onSaveSuccess }: ImageLightboxProps) {
   const t = useTranslation();
   const imagesDir = useImagesDir();
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
@@ -319,7 +320,10 @@ export function ImageLightbox({ images, initialIndex, onClose, onIndexChange, on
           transformOrigin: "center center",
           cursor: isDragging ? "grabbing" : "grab",
         }}
-        onLoad={e => setNaturalSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+        onLoad={e => {
+          setNaturalSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight });
+          onImageLoaded?.(current);
+        }}
         onMouseDown={handleImageMouseDown}
         onClick={e => e.stopPropagation()}
       />

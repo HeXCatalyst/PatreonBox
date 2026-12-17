@@ -1,3 +1,4 @@
+import { ReadingBadge, ReadingFilter } from "../reading/ReadingControls";
 import { Creator, Post, SyncCheckpoint } from "../../types/db";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -465,6 +466,7 @@ export function PostList({
               onChange={e => setSearchInput(e.target.value)}
             />
           </div>
+          {!showStarred && <ReadingFilter />}
           {!showStarred && selectedCreator && (
             <button
               onClick={() => setFilterOpen(o => !o)}
@@ -540,9 +542,7 @@ export function PostList({
                     {post.title}
                   </h3>
                   <div className="flex items-center gap-1 flex-shrink-0">
-                    {post.read_state === 'unread' && (
-                      <span className="h-2 w-2 rounded-full bg-primary mt-1.5 flex-shrink-0" />
-                    )}
+                    <ReadingBadge post={post} />
                     {onToggleStar && (
                       <button
                         type="button"

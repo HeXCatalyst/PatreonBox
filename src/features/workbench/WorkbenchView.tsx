@@ -4,6 +4,8 @@ import { Creator, Post, Asset } from "../../types/db";
 import { useImagesDir } from "../../lib/assetUrl";
 import { getFirstImagePerPost, getPostIndex, type PostIndexRow, type PostsFilterOptions } from "../../lib/db";
 import { getDemoPosts } from "../../lib/demoData";
+import { useReadingRevision } from "../reading/reading";
+import { ReadingFilter } from "../reading/ReadingControls";
 import { ReadingView } from "../library/ReadingView";
 import { MediaView } from "../library/MediaView";
 import { Button } from "@/components/ui/button";
@@ -26,7 +28,7 @@ interface WorkbenchViewProps {
   selectedPostAssets: Asset[];
   /** Open a post by id: the filmstrip only carries ids (P1-5), and the canvas
    * fetches that one post instead of the whole list. */
-  onSelectPostById: (postId: string) => void;
+  onSelectPostById: (postId: string, automatic?: boolean) => void;
   onOpenPost: (creatorId: string, postId: string) => void;
   onToggleStar?: (post: Post, newStarred: boolean) => void;
   onOpenSearch: () => void;
@@ -82,6 +84,7 @@ export function WorkbenchView({
   mediaOrder, onMediaOrderChange, demoMode,
 }: WorkbenchViewProps) {
   const t = useTranslation();
+  const readingRevision = useReadingRevision();
   const imagesDir = useImagesDir();
   // The sync counter comes straight from the progress store rather than through
   // the library root's state — see PostList for the reasoning.
@@ -91,6 +94,7 @@ export function WorkbenchView({
   // The root used to hand the workbench the full post array — every column of
   // every post the creator has — for a strip that renders a title and a thumb.
   const [postIndex, setPostIndex] = useState<PostIndexRow[]>([]);
+  const [indexFilter, setIndexFilter] = useState<PostsFilterOptions>();
   const [home, setHome] = useState<'workbench' | 'timeline'>('workbench');
   const [mode, setMode] = useState<'posts' | 'media'>('posts');
   const [zen, setZen] = useState(false);
@@ -124,6 +128,7 @@ export function WorkbenchView({
   useEffect(() => {
     if (!selectedCreatorId) { setPostIndex([]); return; }
     if (demoMode) {
+      setIndexFilter(postsFilter);
       setPostIndex(getDemoPosts(
         postsFilter.starred ? undefined : selectedCreatorId,
         !!postsFilter.starred,
@@ -132,14 +137,23 @@ export function WorkbenchView({
     }
     let cancelled = false;
     getPostIndex(postsFilter)
-      .then(index => { if (!cancelled) setPostIndex(index); })
+      .then(index => {
+        if (cancelled) return;
+        setIndexFilter(postsFilter);
+        // Preserve the references of unaffected filmstrip cells on a reading update.
+        setPostIndex(old => index.map((p, i) => {
+          const prev = old[i];
+          return prev?.id === p.id && prev.creator_id === p.creator_id && prev.title === p.title
+            && prev.read_state === p.read_state && prev.reading_hint === p.reading_hint ? prev : p;
+        }));
+      })
       .catch(console.error);
     return () => { cancelled = true; };
     // The filter is a stable identity per query, so this refetches exactly when
     // the query changes — plus the reload token for changes that leave the query
     // alone (a sync bringing in new posts).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCreatorId, postsFilter, reloadToken, demoMode]);
+  }, [selectedCreatorId, postsFilter, reloadToken, demoMode, readingRevision]);
 
   // First image per post = the filmstrip thumbnail. P1-2: previously fetched
   // every media row for the creator (thousands) into JS just to keep one per
@@ -185,19 +199,19 @@ export function WorkbenchView({
   // PREVIOUS creator's posts until the async reload lands — auto-opening from the
   // stale list put the old creator's post on the canvas (always one switch behind).
   useEffect(() => {
-    if (selectedCreatorId && !selectedPost && postIndex.length > 0 && postIndex[0].creator_id === selectedCreatorId) {
-      onSelectPostById(postIndex[0].id);
+    if (indexFilter === postsFilter && selectedCreatorId && !selectedPost && postIndex.length > 0 && postIndex[0].creator_id === selectedCreatorId) {
+      onSelectPostById(postIndex[0].id, true);
     }
-  }, [selectedCreatorId, postIndex, selectedPost, onSelectPostById]);
+  }, [indexFilter, postsFilter, selectedCreatorId, postIndex, selectedPost, onSelectPostById]);
 
   // Keyboard: Esc exits Zen, F toggles it, ← / → flip through the creator's posts.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // The image lightbox is a modal that owns the arrow keys — don't also flip
       // posts underneath it (that swaps the image set and crashes the lightbox).
-      if (document.body.hasAttribute("data-lightbox-open")) return;
+      if (document.body.hasAttribute("data-lightbox-open") || document.querySelector('[role="dialog"]') || home === 'timeline') return;
       const el = e.target as HTMLElement;
-      const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+      const typing = el && (el.tagName === "SELECT" || el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
       if (e.key === "Escape" && zen) { setZen(false); return; }
       if (e.key.toLowerCase() === "f" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && selectedPost) {
         e.preventDefault(); setZen(z => !z); return;
@@ -212,7 +226,7 @@ export function WorkbenchView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [postIndex, selectedPost, onSelectPostById, zen]);
+  }, [postIndex, selectedPost, onSelectPostById, zen, home]);
 
   const creatorName = creators.find(c => c.id === selectedCreatorId)?.name ?? "";
 
@@ -295,6 +309,7 @@ export function WorkbenchView({
                 </span>
               )}
 
+              {mode === 'posts' && <ReadingFilter />}
               {/* Media mode's own controls land here (portaled from MediaView) */}
               <div ref={setMediaSlot} className="flex items-center gap-3 flex-wrap" />
 

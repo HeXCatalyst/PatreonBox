@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { CreatorReadingMenu, HistoryButton } from "../reading/ReadingControls";
 import { Creator } from "../../types/db";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -93,10 +94,14 @@ const SortableCreatorItem = memo(function SortableCreatorItem({
             <div className="flex flex-col items-start truncate overflow-hidden text-left flex-1 min-w-0">
               <span className="text-sm truncate w-full">{creator.name}</span>
             </div>
-            <span className="text-xs text-muted-foreground ml-auto pl-1">{creator.post_count}</span>
+            <span className="text-xs text-muted-foreground ml-auto pl-1">
+              {!!creator.pending_count && <span className="mr-1 text-primary" title={t.reading.pending}>{creator.pending_count} /</span>}
+              {creator.post_count}
+            </span>
           </Button>
         </ContextMenuTrigger>
         <ContextMenuContent>
+          <CreatorReadingMenu id={creator.id} />
           <ContextMenuItem onClick={() => onTogglePin(creator)}>{t.sidebar.unpin}</ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -149,10 +154,14 @@ const CreatorItem = memo(function CreatorItem({
                 <span className="text-xs text-muted-foreground">{t.sidebar.unsubscribedTag}</span>
               )}
             </div>
-            <span className="text-xs text-muted-foreground ml-auto">{creator.post_count}</span>
+            <span className="text-xs text-muted-foreground ml-auto">
+              {!!creator.pending_count && <span className="mr-1 text-primary" title={t.reading.pending}>{creator.pending_count} /</span>}
+              {creator.post_count}
+            </span>
           </Button>
         </ContextMenuTrigger>
         <ContextMenuContent>
+          <CreatorReadingMenu id={creator.id} />
           <ContextMenuItem onClick={() => onTogglePin(creator)}>{t.sidebar.pin}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem
@@ -314,6 +323,7 @@ export function Sidebar({
             ))}
           </div>
 
+          <HistoryButton />
           <Button
             variant={showStarred ? "secondary" : "ghost"}
             className="w-full justify-start px-3 h-9 text-sm"

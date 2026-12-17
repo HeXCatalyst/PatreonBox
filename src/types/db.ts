@@ -1,4 +1,5 @@
 export interface Creator {
+  pending_count?: number;
   id: string;
   source_key: string;
   external_id: string | null;
@@ -31,6 +32,7 @@ export interface Post {
   published_at: string | null;
   archived_at: string | null;
   has_assets: number;
+  reading_hint?: string | null;
   read_state: 'unread' | 'read' | 'archived';
   is_starred: number;
   created_at: string;

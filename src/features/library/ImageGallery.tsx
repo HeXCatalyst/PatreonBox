@@ -124,6 +124,7 @@ export function ImageGallery({ assets, downloadedImages, totalCount, onOpenLight
                     <div key={asset.id} className="relative group flex-shrink-0 overflow-hidden rounded" style={{ width: w, height: h }}>
                       <img
                         src={getAssetUrl(asset) ?? undefined}
+                        data-reading-asset={asset.id}
                         alt={asset.file_name}
                         className="w-full h-full object-cover cursor-pointer"
                         loading="lazy"

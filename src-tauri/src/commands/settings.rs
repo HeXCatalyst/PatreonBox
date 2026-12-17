@@ -40,6 +40,8 @@ pub struct AppSettings {
     // main window at backup time and seeded once on a restored slot.
     #[serde(default)]
     pub view_preferences: Option<[Option<u16>;4]>,
+    #[serde(default)]
+    pub reading: super::reading::ReadingSettings,
     pub default_max_posts: u32,
     pub default_sync_mode: String,   // "normal" | "full"
     pub download_timeout_secs: u32,
@@ -106,6 +108,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         AppSettings {
             view_preferences: None,
+            reading: Default::default(),
             default_max_posts: 9999,
             default_sync_mode: "normal".to_string(),
             download_timeout_secs: 60,

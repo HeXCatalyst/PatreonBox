@@ -15,7 +15,7 @@ impl Sample {
         data::schema(&db)?;
         db.execute_batch("PRAGMA journal_mode=WAL;
             CREATE TABLE _sqlx_migrations(version INTEGER);
-            INSERT INTO _sqlx_migrations VALUES(17);
+            INSERT INTO _sqlx_migrations VALUES(18);
             INSERT INTO creators(id,source_key,name,is_pinned,created_at,updated_at) VALUES('c','source','Example',1,'a','b');
             INSERT INTO posts(id,creator_id,source_key,title,content_raw,read_state,is_starred,created_at,updated_at,comments_fetched_at)
                 VALUES('p','c','source','Test','Offline body','read',1,'a','b','fetched');
@@ -320,6 +320,56 @@ fn even_resealed_unknown_formats_unsafe_paths_and_invalid_records_are_rejected()
         assert!(s.layout.snapshot()?.pending.is_none());
         assert_eq!(fs::read_dir(r.destination.unwrap())?.count(), 0);
         assert_eq!(s.layout.dir, s.base);
+    }
+    Ok(())
+}
+
+#[test]
+fn reading_backup_is_opt_in_and_previous_six_table_backups_still_restore() -> Result<()> {
+    for (legacy, opt_in) in [(true, false), (false, false), (false, true)] {
+        let mut s = Sample::new()?;
+        s.settings.reading.include_in_backup = opt_in;
+        Connection::open(s.base.join(DB))?.execute(
+            "INSERT INTO reading_activity VALUES ('p',1234567,1234567,'a',1,2,35)",
+            [],
+        )?;
+        let b = s.backup()?;
+        let records = b.join("library.jsonl");
+        let text = fs::read_to_string(&records)?;
+        assert_eq!(text.contains("1234567"), opt_in);
+        if legacy {
+            // Recreate the v17 wire format: six sections, unchanged post columns.
+            let six = text.split_once("[\"reading_activity\",").unwrap().0;
+            fs::write(&records, six)?;
+            let manifest = b.join("manifest.json");
+            let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+            v["schema"] = 17.into();
+            v["records"]["sha256"] = format!("{:x}", Sha256::digest(six)).into();
+            v["records"]["bytes"] = six.len().into();
+            let bytes = serde_json::to_vec(&v)?;
+            fs::write(&manifest, &bytes)?;
+            fs::write(
+                b.join("manifest.sha256"),
+                format!("{:x}", Sha256::digest(&bytes)),
+            )?;
+        }
+        let before = fs::read(&records)?;
+        transfer::run(&s.layout, &s.settings, &s.request(Some(b)), &Job::default())?;
+        s.layout.arm_restart()?;
+        let s = s.reboot()?;
+        let db = Connection::open(s.layout.dir.join(DB))?;
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM reading_activity", [], |r| r
+                .get::<_, i64>(0))?,
+            i64::from(opt_in)
+        );
+        assert!(db.query_row(
+            "SELECT read_state='read' FROM posts WHERE id='p'",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?);
+        assert_eq!(before, fs::read(records)?);
+        s.layout.confirm()?;
     }
     Ok(())
 }

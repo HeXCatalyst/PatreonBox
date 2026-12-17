@@ -41,6 +41,7 @@ beforeEach(async () => {
   // a later migration and the fixture creator is fully fictional (review
   // privacy rules: no real subscription data anywhere in these fixtures).
   sqlite.exec(readFileSync(repoPath("src-tauri/migrations/00001_init.sql"), "utf8"));
+  sqlite.exec(readFileSync(repoPath("src-tauri/migrations/00018_reading_activity.sql"), "utf8"));
   sqlite.exec(`ALTER TABLE creators ADD COLUMN is_pinned INTEGER DEFAULT 0;
     INSERT INTO creators(id, source_key, name, created_at, updated_at)
       VALUES('c1','patreon','Example Creator','test','test');`);

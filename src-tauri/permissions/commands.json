@@ -7,6 +7,7 @@
         "allow": [
           "library_query",
           "library_status",
+          "update_reading",
           "preview_library_transfer",
           "run_library_transfer",
           "cancel_library_transfer",

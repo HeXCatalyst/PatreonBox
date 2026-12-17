@@ -305,6 +305,61 @@ export interface Translations {
     partialHint: string;
     counts: string;
   };
+  reading: {
+    heading: string;
+    history: string;
+    all: string;
+    pending: string;
+    unread: string;
+    reading: string;
+    read: string;
+    markRead: string;
+    markUnread: string;
+    markAll: string;
+    resetAll: string;
+    bulkRead: string;
+    bulkUnread: string;
+    resume: string;
+    restart: string;
+    noImage: string;
+    search: string;
+    empty: string;
+    forget: string;
+    clear: string;
+    confirmClear: string;
+    confirm: string;
+    private: string;
+    privateHint: string;
+    auto: string;
+    autoHint: string;
+    delay: string;
+    delayHint: string;
+    save: string;
+    saveHint: string;
+    record: string;
+    recordHint: string;
+    keep: string;
+    keepHint: string;
+    forever: string;
+    backup: string;
+    backupHint: string;
+    excluded: string;
+    included: string;
+    failed: string;
+    loadError: string;
+    settingsError: string;
+    demo: string;
+    filter: string;
+    anyCreator: string;
+    remove: string;
+    emptyHistory: string;
+    more: string;
+    fromImage: string;
+    disabled: string;
+    disabledHistory: string;
+    seconds: (n: number) => string;
+    days: (n: number) => string;
+  };
   settingsNav: {
     account: string;
     sync: string;
@@ -837,6 +892,61 @@ const zh: Translations = {
     partialHint: "这些文件在备份时已经缺失，恢复后会显示为未下载。",
     counts: "创作者、帖子、标签、评论、附件、同步记录、原文件",
   },
+  reading: {
+    heading: "阅读与隐私",
+    history: "阅读历史",
+    all: "全部",
+    pending: "待阅",
+    unread: "未读",
+    reading: "在读",
+    read: "已读",
+    markRead: "标为已读",
+    markUnread: "标为未读",
+    markAll: "全部标为已读",
+    resetAll: "全部标为未读",
+    bulkRead: "将此创作者的所有帖子标为已读？不会新增历史记录。",
+    bulkUnread: "将此创作者的所有帖子标为未读并重置续读位置？访问历史会保留。",
+    resume: "继续阅读",
+    restart: "从头开始",
+    noImage: "上次的图片暂不可用，可从头阅读。",
+    search: "搜索标题或创作者",
+    empty: "没有符合条件的帖子",
+    forget: "删除此记录和续读位置",
+    clear: "清空阅读历史",
+    confirmClear: "清空整个资料库的阅读历史和续读位置？已读标记、收藏和原文件会保留。",
+    confirm: "确认",
+    private: "无痕阅读",
+    privateHint: "暂停自动标记、历史和进度记录。手动标记仍会生效。",
+    auto: "自动标记已读",
+    autoHint: "在前台停留足够时间并读到正文或图集末尾后标记。",
+    delay: "有效停留时间",
+    delayHint: "仅在阅读窗口处于前台时计时。快速翻过的帖子不记入历史。",
+    save: "保存续读位置",
+    saveHint: "记住正文进度和图片位置。关闭后停止更新，已有记录可在阅读历史中清空。",
+    record: "记录阅读历史",
+    recordHint: "在本机为每篇帖子保留最近一次访问。续读位置可单独设置。",
+    keep: "历史与进度保留时间",
+    keepHint: "到期后清除历史和进度，保留已读标记。缩短期限会清理过期记录。",
+    forever: "永久保留",
+    backup: "整库备份包含阅读历史和续读位置",
+    backupHint: "默认关闭。开启后阅读记录将随未加密的备份保存。已读标记始终随帖子保存。",
+    excluded: "阅读历史与续读位置已排除。已读标记随帖子保存。",
+    included: "本次备份会包含阅读历史和续读位置。可在「阅读与隐私」中关闭。",
+    failed: "无法更新阅读记录，请重试。",
+    loadError: "读取阅读记录失败",
+    settingsError: "无法保存设置，请重试。",
+    demo: "演示模式不记录真实阅读历史",
+    filter: "按阅读状态筛选",
+    anyCreator: "所有创作者",
+    remove: "移除",
+    emptyHistory: "还没有阅读记录。停留达到设定时间后会自动记录。",
+    more: "加载更多",
+    fromImage: "继续查看图片",
+    disabled: "无痕阅读已开启，不会自动记录本次阅读。",
+    disabledHistory: "阅读历史已暂停记录。",
+    seconds: n => n + " 秒",
+    days: n => n + " 天",
+  },
   settingsNav: {
     account: '账号',
     sync: '同步偏好',
@@ -1368,6 +1478,61 @@ const en: Translations = {
     created: "Saved",
     partialHint: "These originals were missing at backup time and will appear as undownloaded.",
     counts: "Creators, posts, tags, comments, assets, sync runs, originals",
+  },
+  reading: {
+    heading: "Reading and privacy",
+    history: "Reading history",
+    all: "All",
+    pending: "To read",
+    unread: "Unread",
+    reading: "In progress",
+    read: "Read",
+    markRead: "Mark as read",
+    markUnread: "Mark as unread",
+    markAll: "Mark all as read",
+    resetAll: "Mark all as unread",
+    bulkRead: "Mark all posts by this creator as read? This adds no visits.",
+    bulkUnread: "Mark all posts by this creator as unread and reset their positions? Visits will remain.",
+    resume: "Continue reading",
+    restart: "Start over",
+    noImage: "The previous image is unavailable. You can start over.",
+    search: "Search posts or creators",
+    empty: "No matching posts",
+    forget: "Remove visit and position",
+    clear: "Clear reading history",
+    confirmClear: "Clear all visits and positions across the library? Read marks, favourites and files will stay.",
+    confirm: "Confirm",
+    private: "Private reading",
+    privateHint: "Pause automatic marks, history and position updates. Manual changes still apply.",
+    auto: "Mark as read automatically",
+    autoHint: "Mark a post after the viewing delay and reaching the end of the text or gallery.",
+    delay: "Viewing delay",
+    delayHint: "Only time in the active window counts. Quick previews leave no history.",
+    save: "Save reading positions",
+    saveHint: "Remember text and image positions. Turning this off stops updates. Clear existing positions in Reading history.",
+    record: "Record reading history",
+    recordHint: "Keep the latest visit per post on this device. Positions are saved separately.",
+    keep: "Keep visits and positions for",
+    keepHint: "Expired visits and positions are removed. Shortening the period removes older entries. Read marks stay.",
+    forever: "Forever",
+    backup: "Include visits and positions in library backups",
+    backupHint: "Off by default. Enabling this saves activity in unencrypted backups. Read marks always stay with posts.",
+    excluded: "Visits and positions are excluded. Read marks are saved with posts.",
+    included: "Visits and positions will be included. Change this in Reading and privacy.",
+    failed: "Could not update reading activity. Please try again.",
+    loadError: "Could not load reading activity",
+    settingsError: "Could not save settings. Please try again.",
+    demo: "Reading history is unavailable in Demo Mode",
+    filter: "Filter by reading status",
+    anyCreator: "All creators",
+    remove: "Remove",
+    emptyHistory: "No visits yet. Stay on a post for the viewing delay to record it.",
+    more: "Load more",
+    fromImage: "Resume at image",
+    disabled: "Private reading is on. This visit will not be recorded automatically.",
+    disabledHistory: "Recording new visits is off.",
+    seconds: n => n + " seconds",
+    days: n => n + " days",
   },
   settingsNav: {
     account: 'Account',

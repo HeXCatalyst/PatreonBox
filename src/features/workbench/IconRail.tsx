@@ -1,4 +1,6 @@
 import { memo, useMemo } from "react";
+import { CreatorReadingMenu, HistoryButton } from "../reading/ReadingControls";
+import { ContextMenu, ContextMenuTrigger, ContextMenuContent } from "@/components/ui/context-menu";
 import { Creator } from "../../types/db";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Search, Settings, History, RefreshCw, Loader2, Star, Bell } from "lucide-react";
@@ -53,17 +55,23 @@ const RailCreatorButton = memo(function RailCreatorButton({
 }) {
   const paid = isPaidActive(creator);
   return (
-    <button
-      onClick={() => onSelect(creator.id)}
-      title={`${creator.name} · ${creator.post_count}${paid ? ` · ${t.sidebar.paidTag}` : ""}`}
-      className="relative rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-    >
-      {active && <span className="absolute -left-3 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-full bg-primary" />}
-      <Avatar className={`h-9 w-9 transition-shadow creator-avatar${paid ? " creator-avatar-paid" : ""} ${active ? "ring-2 ring-primary" : "opacity-80 hover:opacity-100"}`}>
-        <AvatarImage src={creator.avatar_path || undefined} />
-        <AvatarFallback>{creator.name.charAt(0)}</AvatarFallback>
-      </Avatar>
-    </button>
+    <ContextMenu>
+      <ContextMenuTrigger className="block">
+        <button
+          onClick={() => onSelect(creator.id)}
+          title={`${creator.name} · ${creator.post_count}${paid ? ` · ${t.sidebar.paidTag}` : ""}`}
+          className="relative rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          {active && <span className="absolute -left-3 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-full bg-primary" />}
+          <Avatar className={`h-9 w-9 transition-shadow creator-avatar${paid ? " creator-avatar-paid" : ""} ${active ? "ring-2 ring-primary" : "opacity-80 hover:opacity-100"}`}>
+            <AvatarImage src={creator.avatar_path || undefined} />
+            <AvatarFallback>{creator.name.charAt(0)}</AvatarFallback>
+          </Avatar>
+          {!!creator.pending_count && <span title={t.reading.pending} className="absolute -bottom-1 -right-1 bg-background px-1 rounded text-[10px] text-primary font-semibold tabular-nums">{creator.pending_count > 99 ? "99+" : creator.pending_count}</span>}
+        </button>
+      </ContextMenuTrigger>
+      <ContextMenuContent><CreatorReadingMenu id={creator.id} /></ContextMenuContent>
+    </ContextMenu>
   );
 });
 
@@ -113,6 +121,7 @@ export const IconRail = memo(function IconRail({
           : <RefreshCw className="h-4 w-4" />}
       </button>
 
+      <HistoryButton rail />
       <button
         onClick={onOpenTimeline}
         title={t.timeline.heading}

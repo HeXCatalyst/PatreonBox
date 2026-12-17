@@ -14,6 +14,10 @@ import {
   type PostsFilterOptions,
 } from "../../lib/db";
 import type { Creator, Post, Asset, SyncCheckpoint } from "../../types/db";
+import { ReadingProvider, type Destination } from "../reading/ReadingControls";
+import { useReadingRevision } from "../reading/reading";
+import { ReadingHistoryView } from "../reading/ReadingHistoryView";
+import type { ReadFilter } from "../../lib/db";
 import { Sidebar } from "./Sidebar";
 import { PostList, POSTS_PER_PAGE } from "./PostList";
 import { ReadingView } from "./ReadingView";
@@ -166,7 +170,7 @@ interface LibraryPanesProps {
   onSelectPost: (post: Post) => void;
   /** Open a post by id — the workbench filmstrip and keyboard navigation only
    * hold ids (P1-5). */
-  onSelectPostById: (postId: string) => void;
+  onSelectPostById: (postId: string, automatic?: boolean) => void;
   onOpenPost: (creatorId: string, postId: string) => void;
   onClearData: () => Promise<void>;
   onToggleStar: (post: Post, newStarred: boolean) => void;
@@ -391,7 +395,14 @@ function LibraryPanes({
 }
 
 export function LibraryView() {
-  const [view, setView] = useState<'library' | 'settings' | 'downloads' | 'search' | 'favorites'>('library');
+  const [view, setView] = useState<'library' | 'settings' | 'downloads' | 'search' | 'favorites' | 'reading'>('library');
+  const [readingTarget, setReadingTarget] = useState<Destination>({ tab: "history" });
+  const [readingFilter, setReadingFilter] = useState<ReadFilter>("all");
+  const readingRevision = useReadingRevision();
+  const openReading = useCallback((to: Destination) => {
+    setReadingTarget(to);
+    setView("reading");
+  }, []);
   const [settingsInitialSection, setSettingsInitialSection] = useState<'account' | 'history'>('account');
   const [paletteOpen, setPaletteOpen] = useState(false);
   // P0-3: the root subscribes only to the lightweight {activeCount, status}
@@ -488,12 +499,13 @@ export function LibraryView() {
       ? { starred: true, search: searchQuery }
       : {
           creatorId: selectedCreatorId ?? undefined,
+          reading: readingFilter,
           search: searchQuery,
           tierFilter,
           dateFrom,
           dateTo,
         }
-  ), [showStarred, searchQuery, selectedCreatorId, tierFilter, dateFrom, dateTo]);
+  ), [showStarred, searchQuery, selectedCreatorId, tierFilter, dateFrom, dateTo, readingFilter]);
 
   useEffect(() => {
     async function init() {
@@ -587,6 +599,9 @@ export function LibraryView() {
       return;
     }
     setSelectedCreatorId(null);
+    setReadingFilter("all");
+    selectedPostSeq.current++;
+    postOpenInFlightRef.current = false;
     setSelectedPost(null);
     loadCreators();
     // The filter effect below already reloads for the creator change; the token
@@ -603,7 +618,7 @@ export function LibraryView() {
     // Not while an open is in flight: that post belongs to this new query.
     if (!postOpenInFlightRef.current) setSelectedPost(null);
     setPage(1);
-    loadPosts(1).catch(console.error);
+    if (page === 1) loadPosts(1).catch(console.error);
     // `postsFilter` is a stable identity per query (it is rebuilt from the same
     // six values the old deps list spelled out), and `searchQuery` is already the
     // settled term — PostList debounces at the input (P0-2). `reloadToken` rides
@@ -612,10 +627,9 @@ export function LibraryView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postsFilter, loading, reloadToken]);
 
-  // Paging within the current query. Page 1 is the effect above's job, so this
-  // one never double-loads on mount or after a reset.
+  // Paging within a query, including navigating back to the first page.
   useEffect(() => {
-    if (loading || page === 1) return;
+    if (loading) return;
     loadPosts(page).catch(console.error);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
@@ -714,6 +728,7 @@ export function LibraryView() {
   // only in the creator-change effect below, which commits a render too late for
   // the query that render already kicked off.
   const clearFilters = useCallback(() => {
+    setReadingFilter("all");
     setTierFilter(null);
     setDatePreset('all');
     setDateFrom(null);
@@ -950,6 +965,8 @@ export function LibraryView() {
   // Both of these only touch setters, so their identity is stable for the life
   // of the view — the memoized sidebar rows depend on that.
   const handleSelectCreator = useCallback((id: string | null) => {
+    selectedPostSeq.current++;
+    postOpenInFlightRef.current = false;
     setSelectedCreatorId(id);
     setCreatorTab('posts');
     setSearchQuery("");
@@ -1052,7 +1069,15 @@ export function LibraryView() {
     if (seq !== postsLoadSeq.current || demoModeRef.current) return;
     setPagePosts(rows);
     setPostsTotal(total);
+    if (targetPage > 1 && !rows.length) setPage(Math.max(1, Math.ceil(total / POSTS_PER_PAGE)));
   }
+
+  // Reading state changes must not reset the open post or snap the list to page one.
+  useEffect(() => {
+    if (!readingRevision || loading || demoMode) return;
+    void loadCreators().catch(console.error);
+    void loadPosts(page).catch(console.error);
+  }, [readingRevision]);
 
   function loadAssets(postId: string) {
     if (currentPostId.current === postId) return assetLoader.load(postId, demoModeRef.current);
@@ -1076,16 +1101,21 @@ export function LibraryView() {
     postOpenInFlightRef.current = false;
     setSelectedPost(post);
   }, []);
-  const selectPostById = useCallback((postId: string) => {
+  const selectPostById = useCallback((postId: string, automatic = false) => {
+    // An index load can finish before a history deep link resolves.
+    if (automatic && postOpenInFlightRef.current) return;
     const seq = ++selectedPostSeq.current;
     postOpenInFlightRef.current = true;
-    getPostById(postId)
-      .then(post => {
+    const request = demoModeRef.current
+      ? Promise.resolve(getDemoPosts().find(p => p.id === postId))
+      : getPostById(postId);
+    request.then(post => {
         if (seq !== selectedPostSeq.current) return;
         postOpenInFlightRef.current = false;
         if (post) setSelectedPost(post);
       })
       .catch(e => {
+        if (seq !== selectedPostSeq.current) return;
         postOpenInFlightRef.current = false;
         console.error('Failed to open post:', e);
       });
@@ -1098,6 +1128,7 @@ export function LibraryView() {
     setSearchQuery("");
     clearFilters();
     setSelectedCreatorId(creatorId);
+    setCreatorTab('posts');
     setView('library');
     selectPostById(postId);
   };
@@ -1130,6 +1161,7 @@ export function LibraryView() {
 
   const paletteCommands: PaletteCommand[] = [
     { id: 'sync-all', label: t.commandPalette.cmdSyncAll, run: () => handleSyncSubscriptions() },
+    ...(!demoMode ? [{id: "reading", label: t.reading.history, run: () => openReading({tab:"history"})}] : []),
     { id: 'search', label: t.commandPalette.cmdSearch, run: () => setView('search') },
     { id: 'downloads', label: t.commandPalette.cmdDownloads, run: () => setView('downloads') },
     { id: 'settings', label: t.commandPalette.cmdSettings, run: handleOpenSettings },
@@ -1174,6 +1206,7 @@ export function LibraryView() {
 
   return (
     <SettingsProvider initial={initialSettings}>
+      <ReadingProvider open={openReading} filter={readingFilter} setFilter={setReadingFilter}>
       <div className="flex flex-col h-screen bg-background text-foreground overflow-hidden">
         <TransferConsole />
         <PerfHudGate />
@@ -1200,7 +1233,10 @@ export function LibraryView() {
           </div>
         )}
         <div className="flex flex-1 overflow-hidden">
-        {view === 'favorites' ? (
+        {view === 'reading' ? (
+          <ReadingHistoryView key={JSON.stringify(readingTarget)} initial={readingTarget} creators={creators}
+            close={() => setView('library')} openPost={handleOpenPost} />
+        ) : view === 'favorites' ? (
           <FavoritesView
             onClose={() => setView('library')}
             onOpenPost={handleOpenPost}
@@ -1288,6 +1324,7 @@ export function LibraryView() {
         )}
         </div>
       </div>
+      </ReadingProvider>
     </SettingsProvider>
   );
 }

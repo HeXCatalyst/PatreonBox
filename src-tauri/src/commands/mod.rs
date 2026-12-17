@@ -27,3 +27,4 @@ pub use image_migration::ImageMigrationLock;
 pub use download_manager::DownloadManagerState;
 
 pub mod library;
+pub mod reading;

@@ -192,7 +192,7 @@ fn read_manifest(folder: &Path, job: &Job) -> Result<Manifest> {
     );
     let manifest: Manifest = serde_json::from_slice(&fs::read(folder.join(MANIFEST))?)?;
     ensure!(
-        manifest.format == 1 && manifest.schema == data::SCHEMA,
+        manifest.format == 1 && matches!(manifest.schema, 17 | data::SCHEMA),
         "Unsupported backup version or database schema"
     );
     for rel in manifest.files.keys() {
@@ -421,7 +421,7 @@ fn backup(
     let tx = db.unchecked_transaction()?;
     data::check(&tx)?;
     plan.manifest.validate(&tx)?;
-    data::export(&tx, out.file(RECORDS)?, job)?;
+    data::export(&tx, out.file(RECORDS)?, job, settings.reading.include_in_backup)?;
     tx.commit()?;
     put(out.file(PREFS)?, &data::portable(settings)?)?;
     let m = &mut plan.manifest;
@@ -485,6 +485,7 @@ fn restore(
         stage(RECORDS, &m.records)?,
         job,
         &layout.dir.join(DB),
+        m.schema,
     )?;
     m.validate(&db)?;
     let tx = db.transaction()?;

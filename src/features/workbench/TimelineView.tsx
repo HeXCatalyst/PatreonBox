@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Post, Asset } from "../../types/db";
+import { getDemoAssets, getDemoPosts } from "../../lib/demoData";
+import { useSettings } from "../settings/SettingsContext";
 import { getAllPostsChrono, getPostAssets } from "../../lib/db";
+import { ReadingFilter, ReadingBadge } from "../reading/ReadingControls";
+import { useReadingRevision } from "../reading/reading";
+import type { ReadFilter } from "../../lib/db";
 import { ReadingView } from "../library/ReadingView";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ArrowRight } from "lucide-react";
@@ -35,13 +40,22 @@ export function TimelineView({ onOpenInWorkbench }: TimelineViewProps) {
   const [assets, setAssets] = useState<Asset[]>([]);
   const monthRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  useEffect(() => { getAllPostsChrono(300).then(setPosts).catch(console.error); }, []);
+  const [filter,setFilter] = useState<ReadFilter>("all");
+  const revision = useReadingRevision();
+  const demo = useSettings().settings.demo_mode;
+  useEffect(() => {
+    if (demo) { setPosts(getDemoPosts()); return; }
+    let live=true;
+    getAllPostsChrono(300, filter).then(rows => { if(live) setPosts(rows); }).catch(console.error);
+    return () => { live=false; };
+  }, [filter, revision, demo]);
   useEffect(() => {
     if (!selected) { setAssets([]); return; }
+    if (demo) { setAssets(getDemoAssets(selected.id)); return; }
     let cancelled = false;
     getPostAssets(selected.id).then(a => { if (!cancelled) setAssets(a); }).catch(console.error);
     return () => { cancelled = true; };
-  }, [selected]);
+  }, [selected, demo]);
 
   const { days, months } = useMemo(() => {
     const days: { day: string; monthKey: string; posts: Post[] }[] = [];
@@ -70,6 +84,7 @@ export function TimelineView({ onOpenInWorkbench }: TimelineViewProps) {
       {/* month spine */}
       <div className="w-[150px] flex-shrink-0 bg-muted/20 border-r overflow-y-auto p-3">
         <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-1 pb-2">{t.timeline.heading}</div>
+        <ReadingFilter value={filter} onChange={setFilter} />
         {months.map(m => (
           <button
             key={m.key}
@@ -107,7 +122,7 @@ export function TimelineView({ onOpenInWorkbench }: TimelineViewProps) {
                       <AvatarFallback>{(p.creator_name ?? "?").charAt(0)}</AvatarFallback>
                     </Avatar>
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm truncate">{p.title || "Untitled"}</div>
+                      <div className="text-sm truncate"><ReadingBadge post={p} /> {p.title || "Untitled"}</div>
                       <div className="text-xs text-muted-foreground truncate">{p.creator_name ?? p.creator_id} · {fmtTime(iso)}</div>
                     </div>
                   </button>

@@ -84,7 +84,8 @@ async function initializeLibrary(): Promise<Database> {
 export async function getCreators(): Promise<(Creator & { post_count: number })[]> {
   const db = await getDb();
   return db.select(`
-    SELECT ${CREATOR_LIST_COLUMNS}, COUNT(p.id) as post_count
+    SELECT ${CREATOR_LIST_COLUMNS}, COUNT(p.id) as post_count,
+           COUNT(CASE WHEN p.read_state = 'unread' THEN 1 END) as pending_count
     FROM creators c
     LEFT JOIN posts p ON p.creator_id = c.id
     GROUP BY c.id
@@ -109,10 +110,25 @@ function escapeLike(s: string): string {
 // P0-2. The body is fetched on demand by `getPostBody` when a post is opened.
 // `content_raw` is still available to the WHERE clause below (it's a column on
 // the table; the projection only controls what comes back over IPC).
+// An unread post with a position is in progress. Clearing visits preserves read marks.
+const HAS_POSITION = 'EXISTS(SELECT 1 FROM reading_activity r WHERE r.post_id=p.id AND r.progress_at IS NOT NULL)';
+const READING_HINT = `(SELECT CASE WHEN r.asset_id IS NOT NULL THEN r.image_number || '/' || r.image_count
+  ELSE r.scroll_percent || '%' END FROM reading_activity r WHERE r.post_id=p.id AND r.progress_at IS NOT NULL) AS reading_hint`;
+export type ReadFilter = 'all' | 'pending' | 'unread' | 'reading' | 'read';
+export function readingCondition(filter: ReadFilter = 'all') {
+  switch (filter) {
+    case 'pending': return " AND p.read_state='unread'";
+    case 'unread': return " AND p.read_state='unread' AND NOT " + HAS_POSITION;
+    case 'reading': return " AND p.read_state='unread' AND " + HAS_POSITION;
+    case 'read': return " AND p.read_state='read'";
+    default: return '';
+  }
+}
+
 const POST_LIST_COLUMNS = `
   p.id, p.creator_id, p.source_key, p.external_id, p.title, p.excerpt,
   p.content_format, p.source_url, p.published_at, p.archived_at,
-  p.has_assets, p.read_state, p.is_starred, p.created_at, p.updated_at,
+  p.has_assets, p.read_state, ${READING_HINT}, p.is_starred, p.created_at, p.updated_at,
   p.min_cents_pledged_to_view,
   c.name as creator_name, c.avatar_path as creator_avatar_path
 `;
@@ -148,6 +164,7 @@ const ORDER_POSTS = ` ORDER BY p.published_at DESC, p.created_at DESC`;
  * the workbench index and the paging count, so one filter definition serves all
  * three (P1-5). */
 export interface PostsFilterOptions {
+  reading?: ReadFilter;
   creatorId?: string;
   search?: string;
   starred?: boolean;
@@ -269,7 +286,7 @@ async function buildPostsFilter(
   forceLike = false,
 ): Promise<{ whereSql: string; binds: unknown[]; usesFts: boolean }> {
   const { creatorId, search, starred, tierFilter, dateFrom, dateTo } = opts;
-  let whereSql = '';
+  let whereSql = readingCondition(opts.reading);
   const binds: unknown[] = [];
   let usesFts = false;
 
@@ -366,12 +383,14 @@ function runPosts<T>(
  * navigate, without the list projection (P1-5). Roughly a tenth of a full post
  * row, which is what makes a 5k-post creator cheap to open. */
 export interface PostIndexRow {
+  read_state?: Post['read_state'];
+  reading_hint?: string | null;
   id: string;
   title: string;
   creator_id: string;
 }
 
-const POST_INDEX_COLUMNS = `p.id, p.title, p.creator_id`;
+const POST_INDEX_COLUMNS = `p.id, p.title, p.creator_id, p.read_state, ${READING_HINT}`;
 
 /**
  * The classic list's page of posts plus the total matching the same filter.
@@ -464,7 +483,7 @@ export async function getDistinctTiersForCreator(creatorId: string): Promise<num
 
 export async function getPostAssets(postId: string): Promise<Asset[]> {
   const db = await getDb();
-  return db.select(`SELECT ${ASSET_LIST_COLUMNS} FROM assets a WHERE a.post_id = ? ORDER BY a.created_at ASC`, [postId]);
+  return db.select(`SELECT ${ASSET_LIST_COLUMNS} FROM assets a WHERE a.post_id = ? ORDER BY a.created_at ASC, a.id ASC`, [postId]);
 }
 
 /**
@@ -472,13 +491,13 @@ export async function getPostAssets(postId: string): Promise<Asset[]> {
  * Timeline ("all activity") view. Capped by `limit` (most-recent window) to keep
  * the river light; pagination can extend it later.
  */
-export async function getAllPostsChrono(limit = 300): Promise<Post[]> {
+export async function getAllPostsChrono(limit = 300, filter: ReadFilter = 'all'): Promise<Post[]> {
   const db = await getDb();
   return db.select(
     `SELECT ${POST_LIST_COLUMNS}
      FROM posts p
      JOIN creators c ON p.creator_id = c.id
-     WHERE c.is_subscribed = 1
+     WHERE c.is_subscribed = 1 ${readingCondition(filter)}
      ORDER BY p.published_at DESC, p.created_at DESC
      LIMIT ?`,
     [limit],

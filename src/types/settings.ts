@@ -1,4 +1,15 @@
+export interface ReadingSettings {
+  auto_mark: boolean;
+  record_history: boolean;
+  save_position: boolean;
+  private_mode: boolean;
+  delay_seconds: number;
+  retention_days: number;
+  include_in_backup: boolean;
+}
+
 export interface AppSettings {
+  reading: ReadingSettings;
   default_max_posts: number;
   default_sync_mode: 'normal' | 'full';
   download_timeout_secs: number;
@@ -32,6 +43,10 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  reading: {
+    auto_mark: true, record_history: true, save_position: true, private_mode: false,
+    delay_seconds: 5, retention_days: 90, include_in_backup: false,
+  },
   default_max_posts: 9999,
   default_sync_mode: 'normal',
   download_timeout_secs: 60,

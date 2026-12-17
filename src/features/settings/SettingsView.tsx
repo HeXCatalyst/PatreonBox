@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import {
-  Archive, ChevronLeft, UserRound, RefreshCw, History, Globe, HardDrive,
+  BookOpen, Archive, ChevronLeft, UserRound, RefreshCw, History, Globe, HardDrive,
   Palette, Languages, Info, Wrench, FolderInput, type LucideIcon,
 } from "lucide-react";
+import { ReadingSection } from "./sections/ReadingSection";
 import { SyncSection } from "./sections/SyncSection";
 import { NetworkSection } from "./sections/NetworkSection";
 import { BackupSection } from "./sections/BackupSection";
@@ -17,12 +18,13 @@ import { MigrationHistorySection } from "./sections/MigrationHistorySection";
 import { useTranslation } from "../../lib/i18n";
 import { useSettings } from "./SettingsContext";
 
-type Section = 'backup' | 'account' | 'sync' | 'history' | 'network' | 'storage' | 'migration' | 'appearance' | 'language' | 'about' | 'developer';
+type Section = 'reading' | 'backup' | 'account' | 'sync' | 'history' | 'network' | 'storage' | 'migration' | 'appearance' | 'language' | 'about' | 'developer';
 
 const SECTION_MAP: Record<Section, React.ComponentType<{ onNavigate?: (s: Section) => void }>> = {
   account:    AccountSection,
   sync:       SyncSection,
   history:    SyncHistorySection,
+  reading:    ReadingSection,
   network:    NetworkSection,
   storage:    StorageSection,
   backup:     BackupSection,
@@ -57,6 +59,7 @@ export function SettingsView({ onClose, initialSection = 'account' }: SettingsVi
 
   const NAV_ITEMS: { key: Section; label: string; icon: LucideIcon }[] = [
     { key: 'account',    label: t.settingsNav.account,    icon: UserRound },
+    { key: 'reading',    label: t.reading.heading,       icon: BookOpen },
     { key: 'sync',       label: t.settingsNav.sync,       icon: RefreshCw },
     { key: 'history',    label: t.settingsNav.history,    icon: History },
     { key: 'network',    label: t.settingsNav.network,    icon: Globe },

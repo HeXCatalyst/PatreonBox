@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSettings } from "../SettingsContext";
 import { open } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, FolderOpen, Loader2, RotateCcw } from "lucide-react";
@@ -42,7 +43,8 @@ function Inventory({ plan }: { plan: Plan }) {
 }
 
 export function BackupSection() {
-  const t = useTranslation().backup;
+  const {reading, backup:t} = useTranslation();
+  const {settings} = useSettings();
   const status = useTransfer();
   const [request, setRequest] = useState<TransferRequest>({ mode: "backup", preferences: true });
   const [plan, setPlan] = useState<Plan>();
@@ -81,6 +83,7 @@ export function BackupSection() {
         {key === "backup" ? <Archive /> : key === "restore" ? <FolderOpen /> : <RotateCcw />}{t[key]}
       </Button>)}
     </div>
+    {mode === "backup" && <p className="text-sm text-muted-foreground">{settings.reading.include_in_backup ? reading.included : reading.excluded}</p>}
     <fieldset className="space-y-3" disabled={blocked}>
       {mode === "rollback" ? <select className="w-full rounded-md border bg-background p-2"
         value={request.previous} onChange={e => change({ ...request, previous: e.target.value })}>
